@@ -648,3 +648,92 @@ test("localUriPath makes a URI path out of a Windows path and leaves POSIX alone
   assert.strictEqual(model.localUriPath(""), "");
   assert.strictEqual(model.MAX_FILE_BYTES, model.MAX_IMAGE_BYTES);
 });
+
+// Live worker activity: the same example as tests/test_status.py, so both UIs agree.
+const STARTED = Date.parse("2026-11-29T10:00:00Z") / 1000;
+const activity = (over) => ({
+  job: "job-1", worker: "worker1", task: "052-live-activity", phase: "implement", round: 1,
+  started: STARTED, last_event: STARTED + 247, last_action: "edit lib/foo.py", steps: 23,
+  tokens: { input: 12300, output: 4100 }, elapsed: 252, quiet: 5, max_rounds: 3,
+  task_title: "live activity", ...over,
+});
+
+test("duration and QUIET_WARN_SECONDS mirror status.py", () => {
+  assert.strictEqual(model.duration(45), "45s");
+  assert.strictEqual(model.duration(252), "4m12s");
+  assert.strictEqual(model.duration(3900), "1h05m");
+  assert.strictEqual(model.duration(-5), "0s");
+  assert.strictEqual(model.duration(null), "0s");
+  assert.strictEqual(model.QUIET_WARN_SECONDS, 180);
+});
+
+test("workerItem shows the live activity in its description and tooltip", () => {
+  const w = model.workerItem({
+    name: "worker1", model: "opencode-go/deepseek-v4.1-flash", pid: 9, state: "running",
+    job: { task: "052-live-activity", phase: "implement", round: 1 }, activity: activity(),
+  });
+  assert.strictEqual(w.description, "implementing 052 r1/3 · 4m12s · 23 steps · deepseek-v4.1-flash");
+  assert.deepStrictEqual(w.icon, { id: "sync~spin" });
+  const since = new Date(STARTED * 1000).toTimeString().slice(0, 8);
+  assert.strictEqual(w.tooltip, [
+    "worker1: opencode-go/deepseek-v4.1-flash",
+    "task: 052 live activity",
+    "phase: implement · round 1 of max 3",
+    `running for 4m12s (since ${since})`,
+    "steps: 23 · tokens: 12.3k in / 4.1k out",
+    "last: edit lib/foo.py (5s ago)",
+    "pid 9",
+  ].join("\n"));
+});
+
+test("workerItem omits unknown steps from a fallback tooltip", () => {
+  const w = model.workerItem({ name: "worker1", model: "opencode-go/test", state: "running",
+    job: { task: "052-live-activity", phase: "implement", round: 1 },
+    activity: { started: STARTED, elapsed: 30, quiet: null, steps: null, last_action: null } });
+  assert.ok(!/steps:/.test(w.tooltip), w.tooltip);
+  assert.ok(!/tokens:/.test(w.tooltip), w.tooltip);
+  assert.match(w.description, /^implementing 052 r1 · 30s/);
+});
+
+test("workerItem warns when a running worker has gone quiet", () => {
+  const w = model.workerItem({
+    name: "worker1", model: "opencode-go/deepseek-v4.1-flash", state: "running",
+    job: { task: "052-live-activity", phase: "implement", round: 1 },
+    activity: activity({ quiet: 200 }), queued: 2,
+  });
+  assert.strictEqual(w.description,
+    "implementing 052 r1/3 · 4m12s · 23 steps · deepseek-v4.1-flash · 2 queued · quiet 3m");
+  assert.deepStrictEqual(w.icon, { id: "warning", color: "problemsWarningIcon.foreground" });
+  assert.match(w.tooltip, /queued after this: 2/);
+  assert.match(w.tooltip, /last: edit lib\/foo\.py \(3m20s ago\)/);
+});
+
+test("reviewerItem shows the reviewer job's live activity", () => {
+  const item = model.reviewerItem({
+    reviewer: "reviewer", flow: { max_review_rounds: 3 },
+    review: { planner_reviews: false, model: "opencode-go/glm-5.3-flash", backend: "opencode",
+      pid: 12, state: "running", thinking: "high", queued: 1,
+      job: { task: "052-live-activity", phase: "review", round: 1 }, activity: activity() },
+  });
+  assert.strictEqual(item.description,
+    "reviewing 052 r1/3 · 4m12s · 23 steps · glm-5.3-flash · high · 1 queued");
+  assert.match(item.tooltip, /^reviewer: opencode-go\/glm-5\.3-flash\nbackend: opencode\nthinking: high\n/);
+  assert.match(item.tooltip, /task: 052 live activity/);
+  assert.match(item.tooltip, /steps: 23 · tokens: 12\.3k in \/ 4\.1k out/);
+  assert.match(item.tooltip, /\npid 12$/);
+});
+
+test("taskSummary and statusBar describe running and queued tasks", () => {
+  const running = task({ status: "running", number: 52,
+    job: { phase: "implement", round: 1, worker: "worker1" }, max_rounds: 3,
+    activity: activity() });
+  assert.strictEqual(model.taskSummary(running), "implementing r1/3 · worker1 · 4m12s");
+  const bar = model.statusBar({ tasks: [running], workers: [] });
+  assert.strictEqual(bar.text, "$(sync~spin) aaagent: 052 implementing r1/3 · worker1 · 4m12s");
+  const waiting = task({ status: "running",
+    job: { phase: "implement", round: 1, worker: "worker1" },
+    waiting: { worker: "worker1", behind: "051-busy" } });
+  assert.strictEqual(model.taskSummary(waiting), "queued for worker1 (busy with 051)");
+  assert.strictEqual(model.taskSummary({ ...waiting, waiting: { worker: "worker1", behind: null } }),
+    "queued for worker1");
+});

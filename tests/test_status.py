@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
 from aaagent import branching, models, session, status, tui  # noqa: E402
+from aaagent import worker as worker_mod  # noqa: E402
 from aaagent.config import Config, set_toml_value  # noqa: E402
 
 
@@ -1236,6 +1237,115 @@ class TailTest(unittest.TestCase):
             log.write_text("".join(f"\033[36mline {i}\033[0m\n" for i in range(5000)))
             self.assertEqual(tui.tail(log, 2), ["line 4998", "line 4999"])
             self.assertEqual(tui.tail(Path(d) / "missing", 3), [])
+
+
+class ActivityViewTest(unittest.TestCase):
+    """Live worker activity, as the dashboard reads it from status data."""
+
+    def activity(self, **over):
+        base = {"job": "job-1", "worker": "worker1", "task": "052-live-activity",
+                "phase": "implement", "round": 1, "started": 1000.0, "last_event": 1005.0,
+                "last_action": "edit lib/foo.py", "steps": 23,
+                "tokens": {"input": 12300, "output": 4100}, "elapsed": 252.0, "quiet": 5.0,
+                "max_rounds": 3, "task_title": "live activity"}
+        base.update(over)
+        return base
+
+    def running_worker(self, **over):
+        return worker("worker1", "running",
+                      job={"task": "052-live-activity", "phase": "implement", "round": 1},
+                      **over)
+
+    def test_duration_rounds_down_and_clamps_negatives(self):
+        self.assertEqual(status.duration(45), "45s")
+        self.assertEqual(status.duration(252), "4m12s")
+        self.assertEqual(status.duration(3900), "1h05m")
+        self.assertEqual(status.duration(-5), "0s")
+        self.assertEqual(status.duration(None), "0s")
+
+    def test_worker_summary_shows_round_elapsed_steps_and_quiet(self):
+        w = self.running_worker(activity=self.activity())
+        self.assertEqual(status.worker_summary(w),
+                         "implementing 052 r1/3 · 4m12s · 23 steps · deepseek-v4.1-flash")
+        w["activity"]["quiet"] = 185
+        self.assertEqual(status.worker_summary(w),
+                         "implementing 052 r1/3 · 4m12s · 23 steps · deepseek-v4.1-flash · quiet 3m")
+        w["activity"].pop("steps")
+        self.assertNotIn("steps", status.worker_summary(w))
+        self.assertEqual(status.worker_running_text(self.running_worker()),
+                         "implementing 052 r1")
+
+    def test_task_summary_shows_running_progress_and_waiting(self):
+        t = task(status="running", job={"phase": "implement", "round": 1, "worker": "worker1"},
+                 max_rounds=3, activity=self.activity())
+        self.assertEqual(status.task_summary(t), "implementing r1/3 · worker1 · 4m12s")
+        t["waiting"] = {"worker": "worker1", "behind": "051-busy"}
+        self.assertEqual(status.task_summary(t), "queued for worker1 (busy with 051)")
+        t["waiting"] = {"worker": "worker1", "behind": None}
+        self.assertEqual(status.task_summary(t), "queued for worker1")
+
+    def test_rows_add_a_non_selectable_activity_line(self):
+        d = data(workers=[self.running_worker(activity=self.activity())])
+        rows = status.rows(d)
+        by_id = {r.id: r for r in rows}
+        self.assertIn("activity:worker1", by_id)
+        row = by_id["activity:worker1"]
+        self.assertEqual(row.kind, "activity")
+        self.assertEqual(row.text, "↳ edit lib/foo.py")
+        self.assertEqual(row.detail, "5s ago")
+        self.assertEqual(row.style, "dim")
+        self.assertEqual(row.indent, 3)
+        self.assertFalse(row.selectable)
+        self.assertEqual(by_id["worker:worker1"].style, "running")
+
+        quiet = self.activity(quiet=200)
+        d = data(workers=[self.running_worker(activity=quiet)])
+        by_id = {r.id: r for r in status.rows(d)}
+        self.assertEqual(by_id["activity:worker1"].style, "warn")
+        self.assertEqual(by_id["activity:worker1"].detail, "3m20s ago")
+        self.assertEqual(by_id["worker:worker1"].style, "warn")
+
+    def test_reviewer_row_gets_an_activity_line_too(self):
+        d = data(reviewer="reviewer", review=review_model(
+            state="running", job={"task": "052-live-activity", "phase": "review", "round": 1},
+            activity=self.activity()))
+        by_id = {r.id: r for r in status.rows(d)}
+        self.assertEqual(by_id["activity:reviewer"].text, "↳ edit lib/foo.py")
+        self.assertEqual(by_id["reviewer"].style, "running")
+
+    def test_status_data_enriches_running_and_waiting_tasks(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        project = Path(tmp.name)
+        cfg = Config({"workers": {"worker1": {"model": "sonnet"}},
+                      "reviewer": {"model": "planner"}})
+        q = worker_mod.queue_dir(project, "worker1")
+        q.mkdir(parents=True)
+        now = time.time()
+        base = {"worker": "worker1", "phase": "implement", "round": 1, "created": now}
+        worker_mod.write_json(q / "j1.json", {**base, "id": "j1", "task": "052-waiting"})
+        worker_mod.write_json(q / "j2.running.json", {**base, "id": "j2", "task": "051-busy"})
+        worker_mod.write_json(worker_mod.activity_file(project, "worker1", "j2"),
+                          self.activity(job="j2", started=now - 60, last_event=now - 5))
+        for tid, job_id in (("051-busy", "j2"), ("052-waiting", "j1")):
+            state = project / ".aaagent" / "tasks" / tid
+            state.mkdir(parents=True)
+            worker_mod.write_json(state / "state.json", {
+                "id": tid, "status": "running", "worker": "worker1",
+                "current_job": {"id": job_id, "phase": "implement", "round": 1,
+                                "worker": "worker1"}})
+
+        d = status.status_data(project, cfg)
+        found = {t["id"]: t for t in d["tasks"]}
+        self.assertEqual(found["051-busy"]["max_rounds"], 3)
+        self.assertIsNone(found["051-busy"]["waiting"])
+        self.assertEqual(found["051-busy"]["activity"]["steps"], 23)
+        self.assertEqual(found["051-busy"]["activity"]["task_title"], "busy")
+        self.assertEqual(found["052-waiting"]["waiting"],
+                         {"worker": "worker1", "behind": "051-busy"})
+        self.assertIsNone(found["052-waiting"]["activity"])
+        self.assertEqual(d["workers"][0]["activity"]["steps"], 23)
+        self.assertIn("r1/3", status.task_summary(found["051-busy"]))
 
 
 if __name__ == "__main__":

@@ -199,6 +199,8 @@ With tmux installed, `aaagent` opens one window: the Opus chat on the left and t
 └────────────────────────────────┴───────────────────────────────────────┘
 ```
 
+A running worker row shows the task, round (`r1/3`), elapsed time and step count; the `↳` line under it is its last action and how long ago that was. After three minutes without output the row becomes a `quiet` warning. The lower pane's header repeats a running worker's summary, and a task whose job is still queued behind another task on a busy worker reads `queued for worker1 (busy with 051)`.
+
 Dashboard keys:
 
 | key | does |

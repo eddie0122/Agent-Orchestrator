@@ -792,3 +792,20 @@ test("a committed task's diff comes from aaagent diff, so it works in No Git", a
   assert.match(await failed.provideTextDocumentContent(uri("abc123")),
     /^Could not load the changes for 001-health-endpoint:\nboom$/);
 });
+
+test("a quiet worker's warning icon reaches the Workers tree", () => {
+  const { WorkersProvider } = require("../src/tree");
+  const w = { name: "worker1", model: "opencode-go/deepseek-v4.1-flash", state: "running",
+    job: { task: "052-live-activity", phase: "implement", round: 1 }, queued: 0,
+    activity: { task_title: "live activity", phase: "implement", round: 1, started: 0,
+      elapsed: 200, quiet: 200, steps: 3, tokens: { input: 100, output: 10 },
+      last_action: "edit lib/foo.py", max_rounds: 3 } };
+  const tree = new WorkersProvider({ data: { workers: [w] } });
+  const children = tree.getChildren();
+  assert.strictEqual(children.length, 1, "a running worker still has no children");
+  const item = tree.getTreeItem(children[0]);
+  assert.strictEqual(item.iconPath.id, "warning");
+  assert.strictEqual(item.iconPath.color.id, "problemsWarningIcon.foreground");
+  assert.match(item.description, /quiet 3m$/);
+  assert.match(item.tooltip, /last: edit lib\/foo\.py \(3m20s ago\)/);
+});

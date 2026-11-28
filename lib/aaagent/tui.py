@@ -841,7 +841,17 @@ class Dashboard:
         y = top + list_height
         who = output_worker(self.ui, self.data, _task_of(selected, rows))
         follow = "" if self.ui.output_worker else " (following)"
-        self.rule(y, f"{who} output{follow}" if who else "worker output", width)
+        header = f"{who} output{follow}" if who else "worker output"
+        entry = None
+        if who:
+            entry = next((w for w in (self.data or {}).get("workers") or [] if w.get("name") == who), None)
+            if entry is None and who == "reviewer":
+                entry = (self.data or {}).get("review")
+            if isinstance(entry, dict):
+                summary = status.worker_running_text(entry)
+                if summary:
+                    header += f" · {summary}"
+        self.rule(y, header, width)
         lines = tail(worker.log_file(self.project, who), out_height) if who else []
         if not lines:
             self.put(y + 1, 1, "nothing yet", self.styles["dim"])

@@ -18,6 +18,67 @@ from .config import REVIEWER, Config
 from .tasks import FINAL_STATUSES, FlowError
 
 PHASE_VERB = {"implement": "implementing", "fix": "fixing", "review": "reviewing", "commit": "committing"}
+QUIET_WARN_SECONDS = 180
+
+
+def duration(seconds) -> str:
+    """A relative time like `45s`, `4m12s` or `1h05m` (rounded down; negative is `0s`)."""
+    try:
+        secs = max(0.0, float(seconds or 0))
+    except (TypeError, ValueError):
+        return "0s"
+    if secs < 60:
+        return f"{int(secs)}s"
+    mins = int(secs // 60)
+    if mins < 60:
+        return f"{mins}m{int(secs % 60):02d}s"
+    return f"{mins // 60}h{mins % 60:02d}m"
+
+
+def quiet_duration(seconds) -> str:
+    """The coarse age used in the `quiet 4m` warning."""
+    try:
+        mins = int(max(0.0, float(seconds or 0)) // 60)
+    except (TypeError, ValueError):
+        mins = 0
+    return f"{mins // 60}h{mins % 60:02d}m" if mins >= 60 else f"{mins}m"
+
+
+def _task_title(task_id) -> str:
+    text = str(task_id or "")
+    return text.split("-", 1)[1].replace("-", " ") if "-" in text else text
+
+
+def _running_activity(project: Path, name: str, job: dict | None, max_rounds: int,
+                      now: float | None = None) -> dict | None:
+    """A claimed job's live activity, enriched for both UIs. Missing files are harmless."""
+    if not job:
+        return None
+    now = time.time() if now is None else now
+    rec = worker.read_activity(project, name, job.get("id"))
+    if not isinstance(rec, dict):
+        try:
+            claimed = worker.queue_dir(project, name) / f"{job['id']}.running.json"
+            started = claimed.stat().st_mtime
+        except (OSError, KeyError, TypeError):
+            started = now
+        rec = {"started": started, "last_event": None, "steps": None, "last_action": None,
+               "tokens": None}
+    out = dict(rec)
+    try:
+        started = max(0.0, float(rec.get("started") or 0))
+    except (TypeError, ValueError):
+        started = now
+    out["started"] = started
+    out["elapsed"] = max(0.0, now - started)
+    last_event = rec.get("last_event")
+    try:
+        out["quiet"] = None if last_event is None else max(0.0, now - float(last_event))
+    except (TypeError, ValueError):
+        out["quiet"] = None
+    out["max_rounds"] = max_rounds
+    out["task_title"] = _task_title(job.get("task"))
+    return out
 
 
 def _review_entry(project: Path, cfg: Config) -> dict:
@@ -25,9 +86,11 @@ def _review_entry(project: Path, cfg: Config) -> dict:
     if cfg.reviewer_is_planner:
         return {"planner_reviews": True, "model": "planner", "thinking": "", "backend": None,
                 "pid": None, "state": "stopped", "job": None, "queued": 0,
+                "activity": None, "running": 0,
                 "log": str(worker.log_file(project, REVIEWER))}
     pid = worker.worker_pid(project, REVIEWER)
-    job = worker.running_job(project, REVIEWER)
+    jobs = worker.running_jobs(project, REVIEWER)
+    job = jobs[0] if jobs else None
     queued = (len(worker.pending_jobs(project, REVIEWER))
               if worker.queue_dir(project, REVIEWER).is_dir() else 0)
     return {"planner_reviews": False, "model": cfg.reviewer_model,
@@ -35,7 +98,9 @@ def _review_entry(project: Path, cfg: Config) -> dict:
             "pid": pid,
             "state": "running" if job else ("idle" if pid else "stopped"),
             "job": {k: job[k] for k in ("task", "phase", "round", "created")} if job else None,
-            "queued": queued, "log": str(worker.log_file(project, REVIEWER))}
+            "queued": queued, "log": str(worker.log_file(project, REVIEWER)),
+            "activity": _running_activity(project, REVIEWER, job, cfg.max_review_rounds),
+            "running": len(jobs)}
 
 
 def status_data(project: Path, cfg: Config) -> dict:
@@ -55,8 +120,11 @@ def status_data(project: Path, cfg: Config) -> dict:
             "queued": queued, "log": str(worker.log_file(project, name)),
             "default": name == default,
             "fallback": name == fallback and fallback != default,
+            "activity": _running_activity(project, name, job, cfg.max_review_rounds),
         })
     out_tasks = []
+    task_jobs = {}       # task id -> (job id, worker) of its current_job
+    job_tasks = {}       # claimed/pending job id -> task id
     for task in tasks.all_tasks(project):
         state = task.load()
         status = state.get("status", "planning")
@@ -84,6 +152,9 @@ def status_data(project: Path, cfg: Config) -> dict:
         elif blocked and "max_review_rounds" in blocked:
             attention = "review limit reached"
         job = state.get("current_job")
+        if job and job.get("id"):
+            job_tasks[job["id"]] = task.id
+            task_jobs[task.id] = (job["id"], job.get("worker") or state.get("worker"))
         out_tasks.append({
             "id": task.id, "number": int(task.id.split("-", 1)[0]),
             "title": task.id.split("-", 1)[1].replace("-", " ") if "-" in task.id else task.id,
@@ -97,7 +168,30 @@ def status_data(project: Path, cfg: Config) -> dict:
             "worktree": state.get("worktree"),
             "updated": task.state_file.stat().st_mtime if task.state_file.exists() else None,
             "path": str(task.path), "files": files, "scope": task.scope(),
+            "max_rounds": cfg.max_review_rounds, "waiting": None, "activity": None,
         })
+
+    # A running task is either executing its claimed job or still queued behind another
+    # task's job on the same worker. Both cases are derived from the queue files.
+    claimed = {}
+    pending = {}
+    for name in cfg.worker_names() + [REVIEWER]:
+        claimed[name] = worker.running_jobs(project, name)
+        pending[name] = {p.name[:-5] for p in worker.pending_jobs(project, name)}
+    for t in out_tasks:
+        if not is_running(t) or t["id"] not in task_jobs:
+            continue
+        job_id, w = task_jobs[t["id"]]
+        if not w or not job_id:
+            continue
+        running = {j.get("id"): j for j in claimed.get(w) or []}
+        if job_id in running:
+            t["activity"] = _running_activity(project, w, running[job_id], cfg.max_review_rounds)
+        elif job_id in pending.get(w, set()):
+            first = (claimed.get(w) or [None])[0]
+            t["waiting"] = {"worker": w,
+                            "behind": job_tasks.get(first.get("id")) if first else None}
+
     active = tasks.active_tasks(project)
     try:
         git_info = branching.git_status(project, cfg)
@@ -146,8 +240,23 @@ def task_summary(task: dict) -> str:
     """What a task is doing right now, in a few words."""
     status = task.get("status")
     if is_running(task):
+        waiting = task.get("waiting")
+        if waiting:
+            text = f"queued for {waiting.get('worker') or '?'}"
+            behind = waiting.get("behind")
+            if behind:
+                text += f" (busy with {str(behind).split('-', 1)[0]})"
+            return text
         job = task.get("job") or {}
-        return f"{PHASE_VERB.get(job.get('phase'), 'working')} · {job.get('worker') or task.get('worker') or '?'}"
+        text = PHASE_VERB.get(job.get("phase"), "working")
+        if job.get("round") is not None and task.get("max_rounds"):
+            text += f" r{job['round']}/{task['max_rounds']}"
+        parts = [text, str(job.get("worker") or task.get("worker") or "?")]
+        activity = task.get("activity")
+        elapsed = activity.get("elapsed") if isinstance(activity, dict) else None
+        if elapsed is not None:
+            parts.append(duration(elapsed))
+        return " · ".join(parts)
     if task.get("attention"):
         return f"{task['attention']}: needs you"
     if status == "committed":
@@ -180,14 +289,38 @@ def task_style(task: dict) -> str:
     return "normal"
 
 
-def worker_summary(w: dict) -> str:
+def quiet_age(w: dict) -> float | None:
+    """How long a worker has been quiet, but only once it is worth warning about."""
+    activity = w.get("activity")
+    quiet = activity.get("quiet") if isinstance(activity, dict) else None
+    try:
+        quiet = None if quiet is None else float(quiet)
+    except (TypeError, ValueError):
+        return None
+    return quiet if quiet is not None and quiet >= QUIET_WARN_SECONDS else None
+
+
+def worker_running_text(w: dict) -> str:
+    """The short, activity-aware part of worker_summary; empty when nothing is running."""
     job = w.get("job")
-    if w.get("state") == "running" and job:
-        text = f"{PHASE_VERB.get(job['phase'], job['phase'])} {job['task'].split('-')[0]} r{job['round']}"
-    elif w.get("state") == "idle":
-        text = "waiting for a plan"
-    else:
-        text = "stopped"
+    if w.get("state") != "running" or not job:
+        return ""
+    text = f"{PHASE_VERB.get(job['phase'], job['phase'])} {job['task'].split('-')[0]} r{job['round']}"
+    activity = w.get("activity")
+    if isinstance(activity, dict):
+        if activity.get("max_rounds"):
+            text += f"/{activity['max_rounds']}"
+        if activity.get("elapsed") is not None:
+            text += f" · {duration(activity['elapsed'])}"
+        if activity.get("steps") is not None:
+            text += f" · {activity['steps']} steps"
+    return text
+
+
+def worker_summary(w: dict) -> str:
+    text = worker_running_text(w)
+    if not text:
+        text = "waiting for a plan" if w.get("state") == "idle" else "stopped"
     model = str(w.get("model") or "")
     if model:
         text += f" · {model.rsplit('/', 1)[-1]}"
@@ -199,6 +332,9 @@ def worker_summary(w: dict) -> str:
         text += " · default"
     elif w.get("fallback"):
         text += " · fallback"
+    quiet = quiet_age(w)
+    if quiet is not None:
+        text += f" · quiet {quiet_duration(quiet)}"
     return text
 
 
@@ -330,7 +466,7 @@ def transitions(prev: dict | None, new: dict | None) -> list[dict]:
 @dataclass
 class Row:
     id: str
-    kind: str                 # header | worker | session | stask | task | file | note
+    kind: str                 # header | worker | activity | session | stask | task | file | note
     text: str
     detail: str = ""
     style: str = "normal"     # normal | header | running | ok | warn | dim
@@ -342,6 +478,20 @@ class Row:
     def selectable(self) -> bool:
         return self.kind in ("planner", "reviewer", "review_rounds", "worker", "add_worker",
                              "session", "stask", "task", "file")
+
+
+def _activity_row(name: str, activity: dict | None) -> Row | None:
+    """The non-selectable `↳ last action` line under a running worker (and the reviewer)."""
+    if not isinstance(activity, dict) or not activity.get("last_action"):
+        return None
+    quiet = activity.get("quiet")
+    try:
+        quiet = max(0.0, float(quiet or 0))
+    except (TypeError, ValueError):
+        quiet = 0.0
+    style = "warn" if quiet >= QUIET_WARN_SECONDS else "dim"
+    return Row(f"activity:{name}", "activity", f"↳ {activity['last_action']}",
+               f"{duration(quiet)} ago", style, 3)
 
 
 def visible_sessions(all_sessions: list[dict], keep: int = 5) -> tuple[list[dict], int]:
@@ -372,8 +522,13 @@ def rows(data: dict | None, expanded: set[str] | frozenset = frozenset(), keep_f
     if not review_ref["planner_reviews"]:
         state = review_ref.get("state")
         style = "running" if state == "running" else ("dim" if state == "stopped" else "normal")
+        if quiet_age(review_ref) is not None:
+            style = "warn"
     out.append(Row("header:reviewer", "header", "REVIEWER", style="header"))
     out.append(Row("reviewer", "reviewer", "reviewer", reviewer_summary(data), style, 1, review_ref))
+    extra = _activity_row("reviewer", review_ref.get("activity"))
+    if extra:
+        out.append(extra)
     rounds = data.get("flow", {}).get("max_review_rounds", 3)
     out.append(Row("review_rounds", "review_rounds", "review rounds", f"max {rounds} per task",
                    "normal", 1, {"max_review_rounds": rounds}))
@@ -381,7 +536,12 @@ def rows(data: dict | None, expanded: set[str] | frozenset = frozenset(), keep_f
     out.append(Row("header:workers", "header", "WORKERS", style="header"))
     for w in data.get("workers") or []:
         style = "running" if w.get("state") == "running" else ("dim" if w.get("state") == "stopped" else "normal")
+        if quiet_age(w) is not None:
+            style = "warn"
         out.append(Row(f"worker:{w['name']}", "worker", w["name"], worker_summary(w), style, 1, w))
+        extra = _activity_row(w["name"], w.get("activity"))
+        if extra:
+            out.append(extra)
     out.append(Row("add_worker", "add_worker", "+ add worker", style="dim", indent=1))
 
     out.append(Row("header:sessions", "header", "SESSIONS", style="header"))
