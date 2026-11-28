@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
 from aaagent import branching, models, session, status, tui  # noqa: E402
-from aaagent.config import Config  # noqa: E402
+from aaagent.config import Config, set_toml_value  # noqa: E402
 
 
 def task(**over):
@@ -205,9 +205,9 @@ class RowsTest(unittest.TestCase):
         d = data([task(status="awaiting_review", round=1, files=FILES)])
         rows = status.rows(d)
         self.assertEqual([r.kind for r in rows],
-                         ["header", "planner", "header", "reviewer", "header", "worker", "worker",
-                          "add_worker", "header", "note", "header", "task"])
-        self.assertEqual(rows[8].text, "SESSIONS")
+                         ["header", "planner", "header", "reviewer", "review_rounds", "header",
+                          "worker", "worker", "add_worker", "header", "note", "header", "task"])
+        self.assertEqual(rows[9].text, "SESSIONS")
         self.assertTrue(rows[-1].text.startswith("▸ 004 health"))
         rows = status.rows(d, {"004-health"})
         self.assertEqual([r.text for r in rows if r.kind == "file"], ["plan.md", "report-1.md", "review-1.md"])
@@ -317,6 +317,24 @@ class RowsTest(unittest.TestCase):
         d["reviewer"] = "missing"
         self.assertEqual(status.reviewer_summary(d), "missing")
 
+    def test_review_rounds_row_follows_the_reviewer(self):
+        rows = status.rows(data())
+        selectable = [r.id for r in rows if r.selectable]
+        self.assertEqual(selectable[:3], ["planner", "reviewer", "review_rounds"])
+        row = next(r for r in rows if r.id == "review_rounds")
+        self.assertEqual(row.kind, "review_rounds")
+        self.assertEqual(row.text, "review rounds")
+        self.assertEqual(row.detail, "max 3 per task")
+        self.assertEqual(row.indent, 1)
+        self.assertEqual(row.ref, {"max_review_rounds": 3})
+
+    def test_review_rounds_row_shows_the_saved_limit(self):
+        d = data()
+        d["flow"] = {"max_review_rounds": 7}
+        row = next(r for r in status.rows(d) if r.id == "review_rounds")
+        self.assertEqual(row.detail, "max 7 per task")
+        self.assertEqual(row.ref["max_review_rounds"], 7)
+
     def test_add_worker_row_is_the_last_worker_row(self):
         rows = status.rows(data())
         add = next(r for r in rows if r.id == "add_worker")
@@ -364,6 +382,11 @@ class StatusDataTest(unittest.TestCase):
         worker_entry = status.status_data(self.project(), cfg)["workers"][0]
         self.assertTrue(worker_entry["default"])
         self.assertFalse(worker_entry["fallback"])
+
+    def test_flow_reports_the_review_round_limit(self):
+        cfg = Config({"flow": {"max_review_rounds": 7}, "reviewer": {"model": "planner"}})
+        self.assertEqual(status.status_data(self.project(), cfg)["flow"],
+                         {"max_review_rounds": 7})
 
 
 class TextTest(unittest.TestCase):
@@ -611,6 +634,12 @@ class KeysTest(unittest.TestCase):
         self.ui.selected = "planner"
         self.assertIsNone(self.press(10), "enter on the planner row still means nothing")
         self.assertEqual(self.press("v"), ("model", "reviewer"))
+
+    def test_review_rounds_key_and_row(self):
+        self.assertEqual(self.press("L"), ("review_rounds",))
+        self.ui.selected = "review_rounds"
+        self.assertEqual(self.press(10), ("review_rounds",))
+        self.assertEqual(self.press(curses.KEY_RIGHT), ("review_rounds",))
 
     def test_branch_mode_key(self):
         self.assertEqual(self.press("B"), ("branch_mode",))
@@ -889,6 +918,33 @@ class ActTest(unittest.TestCase):
         self.assertEqual(self.dash.ui.prompt.action, ("model_pick", "planner"))
         self.dash.act(("model_pick", "planner", "sonnet"))
         self.assertEqual([i[1] for i in self.dash.ui.picker.items], ["user", "project"])
+
+    def test_review_rounds_picker_validates_then_saves(self):
+        self.dash.act(("review_rounds",))
+        picker = self.dash.ui.picker
+        self.assertEqual(picker.title, "max review rounds per task")
+        self.assertEqual([i[1] for i in picker.items],
+                         [str(n) for n in range(1, 11)] + [tui.TYPE_NEW])
+        self.assertEqual(picker.items[2][2], "current")
+        self.assertEqual(picker.items[-1][0], "type a number…")
+
+        self.dash.act(("review_rounds_pick", tui.TYPE_NEW))
+        self.assertEqual(self.dash.ui.prompt.action, ("review_rounds_pick",))
+        self.dash.act(("review_rounds_pick", "abc"))
+        self.assertIsNone(self.dash.ui.picker)
+        self.assertEqual(self.dash.ui.message,
+                         "max review rounds must be a whole number from 1 to 50")
+
+        self.dash.act(("review_rounds_pick", "5"))
+        self.assertEqual([i[1] for i in self.dash.ui.picker.items], ["user", "project"])
+        self.dash.act(("review_rounds_save", "5", "user"))
+        self.assertIn("max review rounds: 5", self.dash.ui.message)
+        self.assertEqual(self.dash.data["flow"]["max_review_rounds"], 5)
+
+    def test_review_rounds_picker_lists_an_out_of_range_current_value_first(self):
+        set_toml_value(self.user, "flow", "max_review_rounds", 12)
+        self.dash.act(("review_rounds",))
+        self.assertEqual(self.dash.ui.picker.items[0], ("12", "12", "current"))
 
     def test_picker_can_pick_which_target(self):
         self.dash.act(("model", None))

@@ -107,6 +107,7 @@ def status_data(project: Path, cfg: Config) -> dict:
             "planner": {"model": cfg.planner_model, "thinking": cfg.planner_thinking},
             "reviewer": cfg.reviewer,
             "review": _review_entry(project, cfg),
+            "flow": {"max_review_rounds": cfg.max_review_rounds},
             "workers": workers,
             "git": git_info,
             "tasks": out_tasks, "active_task": active[0] if active else None,
@@ -339,7 +340,7 @@ class Row:
 
     @property
     def selectable(self) -> bool:
-        return self.kind in ("planner", "reviewer", "worker", "add_worker",
+        return self.kind in ("planner", "reviewer", "review_rounds", "worker", "add_worker",
                              "session", "stask", "task", "file")
 
 
@@ -373,6 +374,9 @@ def rows(data: dict | None, expanded: set[str] | frozenset = frozenset(), keep_f
         style = "running" if state == "running" else ("dim" if state == "stopped" else "normal")
     out.append(Row("header:reviewer", "header", "REVIEWER", style="header"))
     out.append(Row("reviewer", "reviewer", "reviewer", reviewer_summary(data), style, 1, review_ref))
+    rounds = data.get("flow", {}).get("max_review_rounds", 3)
+    out.append(Row("review_rounds", "review_rounds", "review rounds", f"max {rounds} per task",
+                   "normal", 1, {"max_review_rounds": rounds}))
 
     out.append(Row("header:workers", "header", "WORKERS", style="header"))
     for w in data.get("workers") or []:

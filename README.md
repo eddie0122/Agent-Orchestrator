@@ -57,6 +57,8 @@ The reviewer is a role of its own, with its own model, thinking level, queue, da
 
 With a reviewer model, `aaagent dispatch <task>` runs implement → review → fix → review … and returns when the reviewer approved, when the review round limit is reached, or when a job failed. A reviewer that finds the plan itself wrong writes `verdict: plan_problem`: the loop stops, the chat revises `plan.md`, and the next dispatch runs a fix round against the revised plan (it refuses until the plan has changed). The reviewer job cannot change any file but its `review-N.md`. The commit still needs one more `aaagent dispatch` by the planner, which is the final gate: it can overrule the approval by rewriting the review. If the reviewer fails (or writes no valid verdict) it is retried once on the reviewer itself; if that fails too, the round comes back to the chat to review itself.
 
+`aaagent review-rounds N` (1–50, default 3) changes how many implement/fix rounds a task gets before aaagent stops and asks you; `aaagent review-rounds` shows it. Add `--project` to write this project's config only, or press `L` in the dashboard / click **Review rounds** in VSCode's Reviewer view. The limit applies to the next dispatch of every task.
+
 With `[reviewer] parallel = N` (1–8, default 1) the reviewer daemon runs up to N reviews at the same time, so the reviews of several parallel tasks do not wait for each other; its output lines are prefixed with the task number. Workers always run one job at a time.
 
 ### What workers and reviewers are told
@@ -208,6 +210,7 @@ Dashboard keys:
 | `m` | change a model: the selected row's (planner, reviewer or worker), or pick which one; type a name if it is not listed |
 | `t` | the same for a thinking level (the reviewer has one only while a model reviews) |
 | `v` | choose who reviews each round: the planner (the chat) or a model (Claude or opencode); type a name if it is not listed |
+| `L` | change how many review rounds a task gets before aaagent asks you (1–50, from 1–10 or typed) |
 | `B` | git branch mode: current branch, new branch, or new branch + pull request (see Branches and pull requests) |
 | `+` | add a worker, after picking its model |
 | `-` | remove the selected worker, after a y/n question |
@@ -261,6 +264,7 @@ Opus runs these itself. They are also useful for you:
 | `aaagent model [<target> [<model>]]` | show, list (`--list`), pick or set the planner, reviewer and worker models |
 | `aaagent thinking [<target> [<level>]]` | show, list (`--list`), pick or set the planner, reviewer and worker thinking levels |
 | `aaagent reviewer [<model\|planner\|worker>] [--thinking LEVEL]` | show or set who reviews each round: a model with its own job, or planner (the chat); a worker name copies its model |
+| `aaagent review-rounds [N] [--project] [--json]` | show or set how many implement/fix rounds a task gets before aaagent stops and asks you (1–50) |
 | `aaagent branch-mode [current\|branch\|pr\|pr-auto\|none] [--json]` | show or set where tasks commit: the current branch, a new branch per chat session, that plus a pull request, that without asking and with a chat restart, or no git at all |
 | `aaagent pr` | finish the open branch: push it, open its pull request and switch back to the base branch (or retry the last failed one) |
 | `aaagent branch-done` | finish the open branch without pushing and switch back to the base branch |
@@ -352,7 +356,7 @@ These are permission rules, not a sandbox. Workers run as your user, so treat th
 
 ## Configuration
 
-Put overrides in `~/.config/aaagent/config.toml`, or in `<project>/.aaagent/config.toml` for one project. All options and their defaults are in [config.default.toml](config.default.toml). `aaagent model` and `aaagent thinking` edit these files for you: `aaagent model planner sonnet`, `aaagent thinking planner xhigh`, and `--project` for the project config.
+Put overrides in `~/.config/aaagent/config.toml`, or in `<project>/.aaagent/config.toml` for one project. All options and their defaults are in [config.default.toml](config.default.toml). `aaagent model`, `aaagent thinking` and `aaagent review-rounds` edit these files for you: `aaagent model planner sonnet`, `aaagent thinking planner xhigh`, `aaagent review-rounds 5`, and `--project` for the project config.
 
 ```toml
 [orchestrator]
@@ -375,7 +379,7 @@ parallel = 1                      # reviews at the same time (1–8); raise it f
 [flow]
 default_worker = "worker1"
 fallback_worker = "worker2"
-max_review_rounds = 3
+max_review_rounds = 3                # 1–50; change with `aaagent review-rounds N`
 fallback_after_failed_reviews = 2
 job_timeout_minutes = 30
 

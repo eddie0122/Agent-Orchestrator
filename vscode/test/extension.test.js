@@ -123,11 +123,19 @@ test("activate() against a real project", async (t) => {
   assert.strictEqual(gitTreeItem.description, `on ${checkout}`);
   assert.strictEqual(gitTreeItem.contextValue, "git");
   assert.strictEqual(gitTreeItem.command.command, "aaagent.selectBranchMode");
-  assert.strictEqual(reviewerTree.getChildren().length, 1);
+  assert.strictEqual(reviewerTree.getChildren().length, 2);
   const reviewerItem = reviewerTree.getTreeItem(reviewerTree.getChildren()[0]);
   assert.strictEqual(reviewerItem.label, "Planner (the chat)");
   assert.strictEqual(reviewerItem.contextValue, "reviewer.planner");
   assert.strictEqual(reviewerItem.command.command, "aaagent.selectReviewer");
+  const roundsNode = reviewerTree.getChildren()[1];
+  assert.strictEqual(roundsNode.kind, "rounds");
+  const roundsItem = reviewerTree.getTreeItem(roundsNode);
+  assert.strictEqual(roundsItem.label, "Review rounds");
+  assert.strictEqual(roundsItem.description,
+    `max ${api.store.data.flow.max_review_rounds} per task`);
+  assert.strictEqual(roundsItem.contextValue, "reviewRounds");
+  assert.strictEqual(roundsItem.command.command, "aaagent.selectReviewRounds");
   assert.strictEqual(rec.context["aaagent.reviewerIsModel"], false);
 
   // a task with a plan, a (hand-written) report and a review
@@ -313,6 +321,21 @@ test("activate() against a real project", async (t) => {
   assert.strictEqual(modelReviewerItem.contextValue, "reviewer.model.stopped");
   assert.strictEqual(modelReviewerItem.command.command, "aaagent.showReviewer");
   assert.strictEqual(rec.treeViews["aaagent.workers"].description, "default: worker1 · fallback: worker2");
+
+  // Change Review Rounds…: pick 5 and save to this project only.
+  rec.quickPicks = [
+    (items) => items.find((i) => i.value === 5),
+    (items) => items.find((i) => i.project === true),
+  ];
+  await rec.commands.get("aaagent.selectReviewRounds")();
+  assert.match(fs.readFileSync(path.join(project, ".aaagent", "config.toml"), "utf8"),
+    /max_review_rounds = 5/);
+  assert.ok(rec.messages.some(([lvl, m]) => lvl === "info" && /max review rounds: 5/.test(m)),
+    JSON.stringify(rec.messages));
+  await api.refresh();
+  assert.strictEqual(api.store.data.flow.max_review_rounds, 5);
+  const changedRounds = reviewerTree.getChildren().find((n) => n.kind === "rounds");
+  assert.strictEqual(reviewerTree.getTreeItem(changedRounds).description, "max 5 per task");
 
   // Change Reviewer Thinking… targets the reviewer, not the planner.
   rec.quickPicks = [

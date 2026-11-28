@@ -12,13 +12,13 @@ from pathlib import Path
 
 from . import (__version__, attach, backends, branching, dispatch, gitutil, killer, models,
                session, sessions, status, tasks, tui, worker, worktrees)
-from .config import (BRANCH_MODES, ROOT, USER_CONFIG, Config, migrate_legacy_workers,
-                     project_config_path, set_toml_value, user_config_path)
+from .config import (BRANCH_MODES, MAX_REVIEW_ROUNDS, MIN_REVIEW_ROUNDS, ROOT, USER_CONFIG, Config,
+                     migrate_legacy_workers, project_config_path, set_toml_value, user_config_path)
 from .tasks import FlowError
 
 COMMANDS = {"start", "ui", "worker", "workers", "new", "dispatch", "wait", "status", "diff", "logs",
             "stop", "kill", "abandon", "attach", "doctor", "version", "help", "model", "thinking",
-            "sessions", "reviewer", "branch-mode", "pr", "branch-done"}
+            "sessions", "reviewer", "review-rounds", "branch-mode", "pr", "branch-done"}
 # Options of `start` that also work without the word: `aaagent -c`.
 START_FLAGS = {"-c", "--continue", "--resume", "--no-tmux", "--no-workers", "--model", "--session"}
 
@@ -186,6 +186,25 @@ def cmd_reviewer(args) -> int:
                        "enter = none): ")
         if answer.strip():
             print("\n".join(models.set_reviewer(project, args.project, answer.strip())))
+    return 0
+
+
+def cmd_review_rounds(args) -> int:
+    """`aaagent review-rounds [N]`: how many rounds a task gets before aaagent asks."""
+    project = project_root()
+    cfg = Config.load(project)
+    if args.json:
+        print(json.dumps({
+            "max_review_rounds": cfg.max_review_rounds,
+            "min": MIN_REVIEW_ROUNDS,
+            "max": MAX_REVIEW_ROUNDS,
+            "choices": list(range(MIN_REVIEW_ROUNDS, 11)),
+        }, indent=1))
+        return 0
+    if args.rounds is not None:
+        print("\n".join(models.set_review_rounds(project, args.project, args.rounds)))
+        return 0
+    print(f"max review rounds: {cfg.max_review_rounds}")
     return 0
 
 
@@ -763,6 +782,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--project", action="store_true",
                    help="write <project>/.aaagent/config.toml instead of the user config")
     s.set_defaults(func=cmd_reviewer)
+
+    s = sub.add_parser("review-rounds", help="show or change how many implement/fix rounds a task "
+                                             "gets without approval before aaagent stops and asks you")
+    s.add_argument("rounds", nargs="?", metavar="N", help="new maximum (1-50)")
+    s.add_argument("--json", action="store_true", help="machine-readable limit and choices")
+    s.add_argument("--project", action="store_true",
+                   help="write <project>/.aaagent/config.toml instead of the user config")
+    s.set_defaults(func=cmd_review_rounds)
 
     s = sub.add_parser("workers", help="show the workers, or add and remove them",
                        formatter_class=argparse.RawDescriptionHelpFormatter,

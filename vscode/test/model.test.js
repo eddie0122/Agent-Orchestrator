@@ -353,6 +353,42 @@ test("reviewerChoices lists the planner, typing, then the models with the curren
   assert.strictEqual(modelReviewer.filter((c) => c.reviewer === "planner").length, 1);
 });
 
+test("reviewRoundsItem shows the round limit, defaulting to 3", () => {
+  const item = model.reviewRoundsItem({ flow: { max_review_rounds: 7 } });
+  assert.deepStrictEqual(item, {
+    id: "review-rounds",
+    label: "Review rounds",
+    description: "max 7 per task",
+    tooltip: "How many implement/fix rounds a task gets without approval before aaagent stops and asks you.\nClick to change",
+    icon: { id: "history" },
+    contextValue: "reviewRounds",
+  });
+  assert.strictEqual(model.reviewRoundsItem({}).description, "max 3 per task");
+  assert.strictEqual(model.reviewRoundsItem(null).description, "max 3 per task");
+});
+
+test("reviewRoundsChoices lists 1–10, marks the current one and offers typing", () => {
+  const choices = model.reviewRoundsChoices(3);
+  assert.strictEqual(choices.length, 11);
+  assert.deepStrictEqual(choices.slice(0, 3), [
+    { label: "1", description: "", value: 1 },
+    { label: "2", description: "", value: 2 },
+    { label: "3", description: "current", value: 3 },
+  ]);
+  assert.deepStrictEqual(choices[9], { label: "10", description: "", value: 10 });
+  assert.deepStrictEqual(choices[10], { label: "Type a number…", value: null, custom: true });
+  assert.strictEqual(model.reviewRoundsChoices(1)[0].description, "current");
+  assert.ok(model.reviewRoundsChoices(undefined).every((c) => c.description !== "current"));
+});
+
+test("parseReviewRounds accepts whole numbers from 1 to 50", () => {
+  assert.strictEqual(model.parseReviewRounds("1"), 1);
+  assert.strictEqual(model.parseReviewRounds(" 50 "), 50);
+  for (const bad of ["0", "51", "abc", "5.5", "-1", "", null]) {
+    assert.strictEqual(model.parseReviewRounds(bad), null, `bad: ${bad}`);
+  }
+});
+
 test("workersDescription names the default and fallback workers", () => {
   assert.strictEqual(model.workersDescription({
     workers: [{ name: "worker1", default: true }, { name: "worker2", fallback: true }],

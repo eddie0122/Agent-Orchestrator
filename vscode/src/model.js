@@ -302,6 +302,39 @@ function reviewerItem(data) {
   };
 }
 
+/** The Reviewer view's second node: how many rounds a task gets before aaagent asks. */
+function reviewRoundsItem(data) {
+  const flow = (data && data.flow) || {};
+  const n = Number.isFinite(flow.max_review_rounds) ? flow.max_review_rounds : 3;
+  return {
+    id: "review-rounds",
+    label: "Review rounds",
+    description: `max ${n} per task`,
+    tooltip: "How many implement/fix rounds a task gets without approval before aaagent stops and asks you.\nClick to change",
+    icon: { id: "history" },
+    contextValue: "reviewRounds",
+  };
+}
+
+/** Quick-pick entries for Change Review Rounds…: 1–10, then typing a number. */
+function reviewRoundsChoices(current) {
+  const now = Number(current);
+  const out = [];
+  for (let i = 1; i <= 10; i++) {
+    out.push({ label: String(i), description: i === now ? "current" : "", value: i });
+  }
+  out.push({ label: "Type a number…", value: null, custom: true });
+  return out;
+}
+
+/** A whole number from 1 to 50 for `aaagent review-rounds`, or null when text is invalid. */
+function parseReviewRounds(text) {
+  const s = String(text == null ? "" : text).trim();
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return n >= 1 && n <= 50 ? n : null;
+}
+
 /** `aaagent model --json` → the quick-pick list of things whose model can be changed. */
 function modelTargets(info) {
   const planner = (info && info.planner) || {};
@@ -617,6 +650,7 @@ module.exports = {
   isBusy, bracketedPaste, mention, short, isFinal, modelTargets, modelChoices,
   thinkingTargets, thinkingChoices, reviewerChoices, workersDescription, ago, sessionItem,
   sessionChoices, plannerItem, reviewerItem, plannerReviews, addWorkerChoices,
+  reviewRoundsItem, reviewRoundsChoices, parseReviewRounds,
   BRANCH_MODES, gitItem, branchModeChoices,
   IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_FILE_BYTES, sniffImage, attachmentName, fileAttachmentName,
   isImagePath, localUriPath,
