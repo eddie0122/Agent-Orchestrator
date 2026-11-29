@@ -28,4 +28,15 @@ Chat with Claude as the planner; a reviewer (the planner or any model) checks ea
 - **Attach to aaagent Chat** (Explorer or editor tab right-click on an image): types that image's `@`-mention into the chat input.
 - **Status bar**: what is happening right now. Notifications appear when a task is committed or needs you.
 
+## Background work
+
+Dispatches and workers run as detached background processes, so closing VS Code, the chat
+or a worker terminal does not stop them: only idle workers are stopped. Reopen the editor
+to see the progress in the sidebar; a task with a live dispatch says `running in the
+background (pid N)`. `aaagent wait <task>` follows a running dispatch again, and
+`aaagent logs -f <worker>` follows a worker's output. **Stop All Workers** (or `aaagent
+stop`) stops every worker, busy ones included; **Kill aaagent…** (`aaagent kill`) kills
+everything, including background dispatches. An approved task still waits for the
+planner's go in the next chat before it is committed.
+
 Requires the `aaagent` command, which `install.sh` in the aaagent folder sets up.

@@ -265,9 +265,10 @@ def launch(start: Path, first_prompt: str | None = None, use_tmux: bool = True,
     try:
         return subprocess.call(cmd, cwd=project, env=env)
     finally:
-        for name in names:
-            worker.stop(project, name)
-        worker.stop(project, REVIEWER)      # ignore False: only runs when a model reviews
+        # Closing the chat must not kill a worker in the middle of a job.
+        _stopped, left = worker.stop_idle(project, [*names, REVIEWER])
+        if left:
+            print(f"still working in the background: {', '.join(left)}")
 
 
 def _write_chat_script(project: Path, claude_cmd: list[str], env: dict, close: str) -> Path:
@@ -279,7 +280,8 @@ def _write_chat_script(project: Path, claude_cmd: list[str], env: dict, close: s
     tmp = script.with_name(f"{script.name}.{os.getpid()}.tmp")
     tmp.write_text(f"#!/bin/sh\n{_exports(project, env, AAAGENT_TMUX_CLOSE=close)}\n"
                    f"{shlex.join(claude_cmd)}\n"
-                   f"{py} {aaagent} stop >/dev/null 2>&1\n{close}\n")
+                   f"{py} {aaagent} stop --idle >/dev/null 2>&1\n"
+                   f"{close}\n")
     tmp.chmod(0o700)
     tmp.replace(script)
     return script

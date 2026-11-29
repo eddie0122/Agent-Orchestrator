@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -139,21 +140,31 @@ def worker_pid(project: Path, worker: str) -> int | None:
 
 
 def start_background(project: Path, worker: str) -> int:
-    """Start `aaagent worker <name>` detached, logging to .aaagent/workers/<name>.log."""
-    existing = worker_pid(project, worker)
-    if existing:
-        return existing
+    """Start `aaagent worker <name>` detached, logging to .aaagent/workers/<name>.log.
+
+    The check and the spawn share a lock: two dispatches that start the same worker at
+    once must not leave two daemons competing for one pid file.
+    """
     workers_dir(project).mkdir(parents=True, exist_ok=True)
-    aaagent_bin = Path(__file__).resolve().parents[2] / "bin" / "aaagent"
-    with log_file(project, worker).open("a") as log:
-        proc = subprocess.Popen([sys.executable, str(aaagent_bin), "worker", worker, "--quiet-wait"],
-                                cwd=project, stdout=log, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
-    for _ in range(50):
-        if worker_pid(project, worker):
-            break
-        time.sleep(0.1)
-    return proc.pid
+    with (workers_dir(project) / f"{worker}.lock").open("a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            existing = worker_pid(project, worker)
+            if existing:
+                return existing
+            aaagent_bin = Path(__file__).resolve().parents[2] / "bin" / "aaagent"
+            with log_file(project, worker).open("a") as log:
+                proc = subprocess.Popen(
+                    [sys.executable, str(aaagent_bin), "worker", worker, "--quiet-wait"],
+                    cwd=project, stdout=log, stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL, start_new_session=True)
+            for _ in range(50):
+                if worker_pid(project, worker):
+                    break
+                time.sleep(0.1)
+            return proc.pid
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def stop(project: Path, worker: str) -> bool:
@@ -165,6 +176,17 @@ def stop(project: Path, worker: str) -> bool:
     except ProcessLookupError:
         return False
     return True
+
+
+def stop_idle(project: Path, names: list[str]) -> tuple[list[str], list[str]]:
+    """Stop the daemons with no running or queued job; return (stopped, left running)."""
+    stopped, left = [], []
+    for name in names:
+        if running_job(project, name) or pending_jobs(project, name):
+            left.append(name)
+        elif stop(project, name):
+            stopped.append(name)
+    return stopped, left
 
 
 # -- queue ------------------------------------------------------------------

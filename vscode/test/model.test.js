@@ -34,6 +34,17 @@ test("taskSummary describes each stage", () => {
   assert.strictEqual(model.taskSummary(task({ status: "failed", attention: "failed" })), "failed: needs you");
 });
 
+test("taskSummary shows a task whose dispatch runs in the background", () => {
+  const bg = { pid: 42, started: "now" };
+  assert.strictEqual(model.taskSummary(task({ status: "awaiting_review", round: 1, background: bg })),
+    "in review (round 1) · in background");
+  assert.strictEqual(model.taskSummary(task({ status: "running",
+    job: { phase: "implement", worker: "worker1" }, background: bg })),
+  "implementing · worker1 · bg");
+  assert.strictEqual(model.taskSummary(task({ status: "awaiting_review", round: 1 })),
+    "in review (round 1)");
+});
+
 test("taskItem marks final and active tasks for menus", () => {
   assert.strictEqual(model.taskItem(task({ status: "committed" })).contextValue, "task.final");
   const item = model.taskItem(task({ next: { phase: "fix", round: 2, worker: "glm" } }));
@@ -46,6 +57,12 @@ test("taskItem shows the session that created the task", () => {
   const item = model.taskItem(task({ session: "8d1a2b3c-1111-2222-3333-444455556666" }));
   assert.match(item.tooltip, /^004-health\nstatus: planning\nsession: 8d1a2b3c($|\n)/);
   assert.ok(!/session:/.test(model.taskItem(task({ session: null })).tooltip));
+});
+
+test("taskItem shows a task whose dispatch runs in the background", () => {
+  const item = model.taskItem(task({ worker: "worker1", background: { pid: 4242 } }));
+  assert.match(item.tooltip, /worker: worker1\nrunning in the background \(pid 4242\)/);
+  assert.doesNotMatch(model.taskItem(task({ background: null })).tooltip, /background/);
 });
 
 const session = (over) => ({

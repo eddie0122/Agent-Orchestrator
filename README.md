@@ -114,6 +114,18 @@ runs as usual and only warns the planner when an approved round's check failed. 
 commands (the default) dispatch behaves exactly as before. When several tasks share one working
 tree the check is skipped, because it would see their changes too.
 
+## Background work
+
+`aaagent dispatch <task>` starts a detached driver that runs the loop. The command in your
+chat only follows its output, and workers are detached daemons, so closing VS Code, the
+chat or the `aaagent ui` dashboard does not stop a running job or dispatch: only idle
+workers are stopped when a chat closes. Reopening the chat, `aaagent status` or the VSCode
+sidebar shows the progress; `aaagent wait <task>` follows a running dispatch again, and
+`aaagent logs -f <worker>` follows a worker's output. `aaagent stop` (and **Stop All
+Workers** in VSCode) stops workers, including busy ones; `aaagent kill` is the emergency
+stop that kills everything, including background dispatches. An approved task still waits
+for the planner's go in the next chat before it is committed.
+
 ## Install
 
 ```bash
@@ -172,7 +184,7 @@ aaagent "add a /health endpoint with a test"   # open the chat with a first requ
 aaagent -c         # reopen this project's last chat
 ```
 
-With tmux installed, `aaagent` opens one window: the Opus chat on the left and the dashboard on the right. Click a pane, or press `Ctrl-b o`, to move between them. Without tmux, the workers run in the background; run `aaagent ui` in another terminal for the dashboard. Quitting the chat stops the workers.
+With tmux installed, `aaagent` opens one window: the Opus chat on the left and the dashboard on the right. Click a pane, or press `Ctrl-b o`, to move between them. Without tmux, the workers run in the background; run `aaagent ui` in another terminal for the dashboard. Quitting the chat stops only idle workers; running jobs and dispatches keep going.
 
 ```
 ┌ Opus chat ─────────────────────┬ aaagent · my-project ─────────────────┐
@@ -258,10 +270,11 @@ Opus runs these itself. They are also useful for you:
 | `aaagent workers add [<model>]` | add the next free worker slot (pick from a list on a terminal) |
 | `aaagent workers remove <name>` | remove a worker (not while it has queued or running jobs) |
 | `aaagent workers default\|fallback <name>` | choose the default implementer and the fallback |
-| `aaagent dispatch <task> [--worker worker2] [--force]` | run the next phase (implement / fix / commit; with a reviewer model the whole implement → review → fix loop) and wait |
-| `aaagent wait <task>` | reattach to a running job |
+| `aaagent workers start [<name>…]` | start worker daemons (all, or just the named ones) |
+| `aaagent dispatch <task> [--worker worker2] [--force]` | run the next phase in a background driver (implement / fix / commit; with a reviewer model the whole implement → review → fix loop) and follow its output; `--foreground` runs it here |
+| `aaagent wait <task>` | follow a running dispatch again; otherwise wait for a running job |
 | `aaagent abandon <task>` | drop a task (its uncommitted changes stay; a worktree task keeps its worktree) |
-| `aaagent stop` | stop this project's workers |
+| `aaagent stop [--idle]` | stop workers (all, or just idle ones with `--idle`) |
 | `aaagent kill [--dry-run]` | kill every aaagent process of this project: the chat, workers, reviewer, running jobs and dispatches; closes aaagent's tmux window (dashboard key `K`) |
 | `aaagent model [<target> [<model>]]` | show, list (`--list`), pick or set the planner, reviewer and worker models |
 | `aaagent thinking [<target> [<level>]]` | show, list (`--list`), pick or set the planner, reviewer and worker thinking levels |

@@ -8,9 +8,10 @@ import os
 import shutil
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
-from . import (__version__, attach, backends, branching, dispatch, gitutil, killer, models,
+from . import (__version__, attach, backends, branching, dispatch, driver, gitutil, killer, models,
                session, sessions, status, tasks, tui, worker, worktrees)
 from .config import (BRANCH_MODES, MAX_REVIEW_ROUNDS, MIN_REVIEW_ROUNDS, ROOT, USER_CONFIG, Config,
                      migrate_legacy_workers, project_config_path, set_toml_value, user_config_path)
@@ -255,6 +256,16 @@ def cmd_branch_done(args) -> int:
 
 def cmd_workers(args) -> int:
     project = project_root()
+    if args.action == "start":
+        cfg = Config.load(project)
+        names = [name for name in [args.name, *args.names] if name]
+        known = [*cfg.worker_names(), *([models.REVIEWER] if not cfg.reviewer_is_planner else [])]
+        for name in names:
+            if name not in known:
+                raise FlowError(f"unknown worker '{name}' (configured: {', '.join(known)})")
+        for name in names or known:
+            print(f"{name}: up (pid {worker.start_background(project, name)})")
+        return 0
     if args.action == "add":
         cfg = Config.load(project)
         model = args.name
@@ -388,11 +399,61 @@ def cmd_new(args) -> int:
 
 
 def cmd_dispatch(args) -> int:
-    return dispatch.dispatch(project_root(), args.task, worker_override=args.worker, force=args.force)
+    project = project_root()
+    driver_mode = os.environ.get("AAAGENT_DRIVER") == "1"
+    foreground = (getattr(args, "foreground", False)
+                  or os.environ.get("AAAGENT_FOREGROUND") == "1" or driver_mode)
+    if not foreground:
+        task = tasks.find(project, args.task)
+        record, proc = driver.start(project, task, worker_override=args.worker, force=args.force)
+        if proc is None:
+            print(f"a dispatch of {args.task} is already running in the background "
+                  f"(pid {record['pid']}); following it")
+            if args.worker or args.force:
+                print("note: --worker/--force are ignored; the running dispatch keeps its "
+                      "own arguments")
+        return driver.follow(task, record, proc, out=sys.stdout)
+    if not driver_mode:
+        return dispatch.dispatch(project, args.task, worker_override=args.worker, force=args.force)
+    # The driver itself: main() cannot catch FlowError for us, because finish() must run.
+    # The markers are for this process only: anything it starts (the check command, worker
+    # and reviewer daemons, model jobs, nested dispatches) must never inherit them.
+    os.environ.pop("AAAGENT_DRIVER", None)
+    os.environ.pop("PYTHONUNBUFFERED", None)
+    # PYTHONUNBUFFERED has already taken effect for us; keep the log live without leaking it.
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure:
+        reconfigure(line_buffering=True)
+    reconfigure = getattr(sys.stderr, "reconfigure", None)
+    if reconfigure:
+        reconfigure(line_buffering=True)
+    try:
+        task = tasks.find(project, args.task)
+    except FlowError as exc:
+        print(f"aaagent: {exc}", file=sys.stderr)
+        return 2
+    code = 2
+    try:
+        code = dispatch.dispatch(project, args.task, worker_override=args.worker, force=args.force)
+    except FlowError as exc:
+        print(f"aaagent: {exc}", file=sys.stderr)
+    except BaseException:
+        # Match the old in-process run: a traceback in the log and exit code 1, both
+        # written before finish() lets a follower return.
+        traceback.print_exc()
+        code = 1
+    finally:
+        driver.finish(task, code)
+    return code
 
 
 def cmd_wait(args) -> int:
-    return dispatch.wait(project_root(), args.task)
+    project = project_root()
+    task = tasks.find(project, args.task)
+    record = driver.running(task)
+    if record:
+        return driver.follow(task, record, out=sys.stdout)
+    return dispatch.wait(project, args.task)
 
 
 def cmd_status(args) -> int:
@@ -516,13 +577,33 @@ def cmd_logs(args) -> int:
     project = project_root()
     log = worker.log_file(project, args.worker)
     if not log.is_file():
-        print(f"no log for {args.worker} yet; it has not run in this project.")
-        return 1
+        if args.follow:
+            # A daemon started for the first time may not have written anything yet.
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.touch()
+        else:
+            print(f"no log for {args.worker} yet; it has not run in this project.")
+            return 1
     if args.follow:
         return subprocess.call(["tail", "-n", str(args.lines), "-f", str(log)])
     lines = log.read_text(errors="replace").splitlines()
     print("\n".join(lines[-args.lines:]))
     return 0
+
+
+def _busy_label(project: Path, name: str) -> str:
+    """`<phase> <task>` for a worker with a job, including a queued one."""
+    job = worker.running_job(project, name)
+    if job:
+        return f"{job.get('phase', '?')} {job.get('task', '?')}"
+    pending = worker.pending_jobs(project, name)
+    if pending:
+        try:
+            data = json.loads(pending[0].read_text())
+            return f"queued {data.get('phase', '?')} {data.get('task', '?')}"
+        except (OSError, ValueError):
+            return "queued job"
+    return "idle"
 
 
 def cmd_stop(args) -> int:
@@ -533,7 +614,13 @@ def cmd_stop(args) -> int:
         if name not in known:
             raise FlowError(f"unknown worker '{name}' (configured: "
                             f"{', '.join(cfg.worker_names())}; `reviewer` stops the review daemon)")
-        if worker.stop(project, name):
+        if args.idle:
+            stopped, left = worker.stop_idle(project, [name])
+            if stopped:
+                print(f"stopped {name}")
+            elif left:
+                print(f"left running: {name} ({_busy_label(project, name)})")
+        elif worker.stop(project, name):
             print(f"stopped {name}")
     return 0
 
@@ -684,6 +771,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("task")
     s.add_argument("--worker", help="use this worker")
     s.add_argument("--force", action="store_true", help="allow a round beyond max_review_rounds")
+    s.add_argument("--foreground", action="store_true",
+                   help="run the loop in this process instead of a background driver")
     s.set_defaults(func=cmd_dispatch)
 
     s = sub.add_parser("wait", help="wait for a task's running job and record the result")
@@ -723,6 +812,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("stop", help="stop this project's workers (all, or the ones named)")
     s.add_argument("workers", nargs="*")
+    s.add_argument("--idle", action="store_true",
+                   help="only stop workers with no running or queued job")
     s.set_defaults(func=cmd_stop)
 
     s = sub.add_parser("kill", help="kill every aaagent process of this project: the chat, "
@@ -797,12 +888,16 @@ def build_parser() -> argparse.ArgumentParser:
                                     "  aaagent workers add [<model>] [--thinking LEVEL]  add a worker\n"
                                     "  aaagent workers remove <name>                    remove a worker\n"
                                     "  aaagent workers default <name>                   who implements by default\n"
-                                    "  aaagent workers fallback <name>                  who takes over on failure"),
+                                    "  aaagent workers fallback <name>                  who takes over on failure\n"
+                                    "  aaagent workers start [<name> ...]               start worker daemons"),
                        epilog="--project writes <project>/.aaagent/config.toml instead of "
                               "the user config; --json prints the list machine-readably")
-    s.add_argument("action", nargs="?", choices=["add", "remove", "rm", "default", "fallback"])
+    s.add_argument("action", nargs="?",
+                   choices=["add", "remove", "rm", "default", "fallback", "start"])
     s.add_argument("name", nargs="?", metavar="model-or-name",
-                   help="a model for add; a worker name for remove, default and fallback")
+                   help="a model for add; a worker name for remove, default and fallback, "
+                        "or the first name for start")
+    s.add_argument("names", nargs="*", metavar="name", help="more names for `workers start`")
     s.add_argument("--thinking", default="", help="thinking level for `workers add` "
                                                   "(opencode variant or claude --effort)")
     s.add_argument("--json", action="store_true", help="machine-readable worker list")

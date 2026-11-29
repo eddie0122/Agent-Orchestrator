@@ -333,7 +333,7 @@ function activate(context) {
         "Switch to this session? The current chat closes.",
         {
           modal: true,
-          detail: "A worker is still running. Its job keeps going, and the new chat lists the unfinished task so Opus can pick it up.",
+          detail: "Workers and running dispatches keep going in the background, and the new chat lists the unfinished task so Opus can pick it up.",
         },
         "Switch");
       if (ok !== "Switch") return;
@@ -570,7 +570,7 @@ function activate(context) {
         "Start a new chat? The current chat closes.",
         {
           modal: true,
-          detail: "A worker is still running. Its job keeps going, and the new chat lists the unfinished task so Opus can pick it up.",
+          detail: "Workers and running dispatches keep going in the background, and the new chat lists the unfinished task so Opus can pick it up.",
         },
         "New Chat");
       if (ok !== "New Chat") return;

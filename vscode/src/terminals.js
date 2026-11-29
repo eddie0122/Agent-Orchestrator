@@ -48,10 +48,11 @@ class Terminals {
   }
 
   /**
-   * One terminal per worker, side by side in the panel. A worker that is busy in the
-   * background keeps running; its terminal follows the log instead. The reviewer is a
-   * role of its own: it gets the same terminal when a model reviews, and its terminal
-   * closes when the planner reviews again.
+   * One terminal per worker, side by side in the panel. Workers are daemons started by
+   * `aaagent workers start`, so closing a terminal or VSCode cannot kill them or their
+   * jobs; each terminal only follows the daemon's log. The reviewer is a role of its own:
+   * it gets the same terminal when a model reviews, and its terminal closes when the
+   * planner reviews again.
    */
   async ensureWorkers(project, { reveal = false } = {}) {
     const bin = this.cli.require();
@@ -61,32 +62,33 @@ class Terminals {
     const reviewerRuns = !!review && !review.planner_reviews;
     if (!reviewerRuns) this.disposeWorkerTerminal(REVIEWER);
     const entries = reviewerRuns ? [...workers, { ...review, name: REVIEWER }] : workers;
+    const names = entries.map((w) => w.name);
+    if (names.length) {
+      try {
+        await this.cli.exec(project, ["workers", "start", ...names]);
+      } catch (err) {
+        // A stale store entry must not prevent the chat from opening: the log terminals
+        // still work, and they show whatever the daemon reported.
+        vscode.window.showWarningMessage(`aaagent: workers start failed: ${err.message}`);
+      }
+    }
     let parent = null;
-    let stoppedIdle = false;
     for (const w of entries) {
       const existing = this.workerTerminal(w.name);
       if (existing) {
         parent = parent || existing;
         continue;
       }
-      let args = ["worker", w.name];
-      if (w.pid && w.state === "running") {
-        args = ["logs", "-f", "-n", "40", w.name];
-      } else if (w.pid) {
-        await this.cli.exec(project, ["stop", w.name]).catch(() => undefined);
-        stoppedIdle = true;
-      }
       const options = {
         name: workerName(w.name),
         shellPath: bin,
-        shellArgs: args,
+        shellArgs: ["logs", "-f", "-n", "40", w.name],
         cwd: project,
         env: this.env(project),
         iconPath: new vscode.ThemeIcon("server-process"),
         isTransient: false,
         location: parent ? { parentTerminal: parent } : vscode.TerminalLocation.Panel,
       };
-      if (stoppedIdle) await sleep(400);
       const term = vscode.window.createTerminal(options);
       parent = parent || term;
     }

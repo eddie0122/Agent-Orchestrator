@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, branching, sessions, tasks, worker
+from . import __version__, branching, driver, sessions, tasks, worker
 from .config import REVIEWER, Config
 from .tasks import FINAL_STATUSES, FlowError
 
@@ -128,6 +128,9 @@ def status_data(project: Path, cfg: Config) -> dict:
     for task in tasks.all_tasks(project):
         state = task.load()
         status = state.get("status", "planning")
+        record = driver.running(task)
+        background = ({"pid": record["pid"], "started": record["started"]}
+                      if record and record.get("pid") is not None else None)
         nxt, blocked = None, None
         try:
             step = tasks.next_step(task, cfg)
@@ -169,6 +172,7 @@ def status_data(project: Path, cfg: Config) -> dict:
             "updated": task.state_file.stat().st_mtime if task.state_file.exists() else None,
             "path": str(task.path), "files": files, "scope": task.scope(),
             "max_rounds": cfg.max_review_rounds, "waiting": None, "activity": None,
+            "background": background,
         })
 
     # A running task is either executing its claimed job or still queued behind another
@@ -238,6 +242,14 @@ def visible_tasks(all_tasks: list[dict], keep_finished: int = 10) -> list[dict]:
 
 def task_summary(task: dict) -> str:
     """What a task is doing right now, in a few words."""
+    text = _task_summary(task)
+    if task.get("background"):
+        # A live driver is worth showing even between jobs (e.g. while a check runs).
+        text += " · bg" if is_running(task) else " · in background"
+    return text
+
+
+def _task_summary(task: dict) -> str:
     status = task.get("status")
     if is_running(task):
         waiting = task.get("waiting")

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
-from aaagent import branching, models, session, status, tui  # noqa: E402
+from aaagent import branching, dispatch, driver, models, session, status, tui  # noqa: E402
 from aaagent import worker as worker_mod  # noqa: E402
 from aaagent.config import Config, set_toml_value  # noqa: E402
 
@@ -102,6 +102,16 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(s(task(status="failed", attention="failed")), "failed: needs you")
         self.assertEqual(s(task(status="x", round=1, next={"phase": "fix"})), "changes requested (round 1)")
         self.assertEqual(s(task(status="x", next={"phase": "commit"})), "approved, ready to commit")
+
+    def test_task_summary_shows_a_live_background_driver(self):
+        s = status.task_summary
+        self.assertEqual(s(task(status="awaiting_review", round=1,
+                                background={"pid": 42, "started": "now"})),
+                         "in review (round 1) · in background")
+        self.assertEqual(s(task(status="running", job={"phase": "implement", "worker": "worker1"},
+                                background={"pid": 42, "started": "now"})),
+                         "implementing · worker1 · bg")
+        self.assertEqual(s(task(status="awaiting_review", round=1)), "in review (round 1)")
 
     def test_worker_summary(self):
         w = {"name": "worker1", "state": "running", "queued": 1,
@@ -388,6 +398,25 @@ class StatusDataTest(unittest.TestCase):
         cfg = Config({"flow": {"max_review_rounds": 7}, "reviewer": {"model": "planner"}})
         self.assertEqual(status.status_data(self.project(), cfg)["flow"],
                          {"max_review_rounds": 7})
+
+    def test_tasks_carry_the_background_driver(self):
+        from aaagent import tasks
+        project = self.project()
+        from aaagent.config import AGENT_DIR_NAME
+        path = project / AGENT_DIR_NAME / "tasks" / "001-x"
+        path.mkdir(parents=True)
+        (path / "state.json").write_text('{"status": "running"}\n')
+        cfg = Config({"workers": {"worker1": {"model": "sonnet"}},
+                      "reviewer": {"model": "planner"}})
+        record = {"pid": 42, "started": "2026-11-29T10:00:00+0000"}
+        with mock.patch.object(driver, "running", return_value=record):
+            entry = status.status_data(project, cfg)["tasks"][0]
+            line = dispatch.status_line(tasks.Task(project, path), cfg)
+        self.assertEqual(entry["background"], {"pid": 42, "started": record["started"]})
+        self.assertIn("running in the background (pid 42)", line)
+        with mock.patch.object(driver, "running", return_value=None):
+            entry = status.status_data(project, cfg)["tasks"][0]
+        self.assertIsNone(entry["background"])
 
 
 class TextTest(unittest.TestCase):

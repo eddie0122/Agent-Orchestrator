@@ -196,7 +196,7 @@ class RestartPendingChatTest(HookTestCase):
         """The chat command in run-orchestrator.sh, as the arguments Claude Code receives."""
         lines = self.script.read_text().splitlines()
         start = next(i for i, line in enumerate(lines) if "--permission-mode" in line)
-        stop = next(i for i, line in enumerate(lines) if "stop >/dev/null" in line)
+        stop = next(i for i, line in enumerate(lines) if " stop --idle " in line)
         return shlex.split("\n".join(lines[start:stop]))
 
     def test_it_respawns_the_chat_on_the_prompt(self):

@@ -90,6 +90,14 @@ function short(text, max = 80) {
 
 /** What a task is doing right now, in a few words. */
 function taskSummary(task) {
+  const text = taskSummaryBase(task);
+  if (!task.background) return text;
+  // A live driver is worth showing even between jobs (e.g. while a check runs).
+  const running = task.status === "running" || task.status === "retrying";
+  return `${text} · ${running ? "bg" : "in background"}`;
+}
+
+function taskSummaryBase(task) {
   if (task.status === "running" || task.status === "retrying") {
     if (task.waiting) {
       let text = `queued for ${task.waiting.worker || "?"}`;
@@ -209,6 +217,9 @@ function taskItem(task) {
   const lines = [`${task.id}`, `status: ${task.status}`];
   if (task.session) lines.push(`session: ${String(task.session).slice(0, 8)}`);
   if (task.worker) lines.push(`worker: ${task.worker}`);
+  if (task.background && task.background.pid) {
+    lines.push(`running in the background (pid ${task.background.pid})`);
+  }
   if (task.verdict) lines.push(`last review: ${task.verdict}`);
   if (task.next) lines.push(`next: ${task.next.phase} round ${task.next.round} → ${task.next.worker}`);
   else if (task.blocked && !isFinal(task)) lines.push(`waiting: ${task.blocked}`);

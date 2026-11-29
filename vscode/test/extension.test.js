@@ -72,7 +72,6 @@ test("manifest: every command in a menu is declared, and every declared command 
 
 test("activate() against a real project", async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aaagent-ext-"));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   isolateUserConfig(t, tmp);
   const project = path.join(tmp, "proj");
   fs.mkdirSync(project);
@@ -88,7 +87,18 @@ test("activate() against a real project", async (t) => {
   const ext = require("../extension");
   const ctx = { subscriptions: [] };
   const api = ext.activate(ctx);
-  t.after(() => ctx.subscriptions.forEach((d) => d.dispose && d.dispose()));
+  // ensureWorkers starts real daemons. Kill them before removing the project directory:
+  // killer locates daemons through .aaagent/workers/*.pid, which lives in that directory.
+  t.after(() => {
+    try {
+      cp.execFileSync(AAAGENT, ["kill"], {
+        cwd: project, timeout: 30000, stdio: "ignore",
+        env: { ...process.env, AAAGENT_PROJECT: project },
+      });
+    } catch { /* nothing started */ }
+    ctx.subscriptions.forEach((d) => d.dispose && d.dispose());
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
   await api.refresh();
 
   // every declared command is registered
@@ -179,7 +189,11 @@ test("activate() against a real project", async (t) => {
   const names = rec.terminals.map((x) => x.name);
   assert.deepStrictEqual(names, ["aaagent: worker1", "aaagent: worker2", "aaagent: chat"]);
   const [ds, glm, chat] = rec.terminals;
-  assert.deepStrictEqual(ds.creationOptions.shellArgs, ["worker", "worker1"]);
+  // Workers are daemons; their terminals only follow the log.
+  assert.deepStrictEqual(ds.creationOptions.shellArgs, ["logs", "-f", "-n", "40", "worker1"]);
+  assert.deepStrictEqual(glm.creationOptions.shellArgs, ["logs", "-f", "-n", "40", "worker2"]);
+  assert.ok(fs.existsSync(path.join(project, ".aaagent", "workers", "worker1.pid")),
+            "workers start ran before the terminals were created");
   assert.strictEqual(ds.creationOptions.shellPath, AAAGENT);
   assert.strictEqual(glm.creationOptions.location.parentTerminal, ds);
   assert.deepStrictEqual(chat.creationOptions.shellArgs, ["start", "--no-workers"]);
@@ -318,7 +332,8 @@ test("activate() against a real project", async (t) => {
   assert.strictEqual(rec.context["aaagent.reviewerIsModel"], true);
   const modelReviewerItem = reviewerTree.getTreeItem(reviewerTree.getChildren()[0]);
   assert.strictEqual(modelReviewerItem.label, "glm-5.3-flash");
-  assert.strictEqual(modelReviewerItem.contextValue, "reviewer.model.stopped");
+  // ensureWorkers started the reviewer daemon, so it is idle rather than stopped.
+  assert.strictEqual(modelReviewerItem.contextValue, "reviewer.model.idle");
   assert.strictEqual(modelReviewerItem.command.command, "aaagent.showReviewer");
   assert.strictEqual(rec.treeViews["aaagent.workers"].description, "default: worker1 · fallback: worker2");
 
@@ -676,7 +691,6 @@ test("not a git repository and missing CLI show the right welcome state", async 
 
 test("the new-chat marker starts a fresh chat with its prompt", async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aaagent-ext-"));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   isolateUserConfig(t, tmp);
   const project = fs.realpathSync(fs.mkdtempSync(path.join(tmp, "proj-")));
   sh(project, "git", ["init", "-q"]);
@@ -691,7 +705,17 @@ test("the new-chat marker starts a fresh chat with its prompt", async (t) => {
   const ext = require("../extension");
   const ctx = { subscriptions: [] };
   const api = ext.activate(ctx);
-  t.after(() => ctx.subscriptions.forEach((d) => d.dispose && d.dispose()));
+  // Kill the daemons before removing the project directory that holds their pid files.
+  t.after(() => {
+    try {
+      cp.execFileSync(AAAGENT, ["kill"], {
+        cwd: project, timeout: 30000, stdio: "ignore",
+        env: { ...process.env, AAAGENT_PROJECT: project },
+      });
+    } catch { /* nothing started */ }
+    ctx.subscriptions.forEach((d) => d.dispose && d.dispose());
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
   await api.refresh();
 
   // The request has its own watcher, next to the refresh and image-fetch ones.
