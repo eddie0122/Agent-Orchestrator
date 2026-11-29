@@ -8,8 +8,10 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -100,6 +102,15 @@ def result_path(project: Path, job_id: str) -> Path:
     return results_dir(project) / f"{job_id}.json"
 
 
+def activity_dir(project: Path) -> Path:
+    """Where live activity records live (never in a queue dir: pending_jobs globs it)."""
+    return workers_dir(project) / "activity"
+
+
+def activity_file(project: Path, worker: str, job_id: str) -> Path:
+    return activity_dir(project) / f"{worker}--{job_id}.json"
+
+
 def write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
@@ -129,21 +140,31 @@ def worker_pid(project: Path, worker: str) -> int | None:
 
 
 def start_background(project: Path, worker: str) -> int:
-    """Start `aaagent worker <name>` detached, logging to .aaagent/workers/<name>.log."""
-    existing = worker_pid(project, worker)
-    if existing:
-        return existing
+    """Start `aaagent worker <name>` detached, logging to .aaagent/workers/<name>.log.
+
+    The check and the spawn share a lock: two dispatches that start the same worker at
+    once must not leave two daemons competing for one pid file.
+    """
     workers_dir(project).mkdir(parents=True, exist_ok=True)
-    aaagent_bin = Path(__file__).resolve().parents[2] / "bin" / "aaagent"
-    with log_file(project, worker).open("a") as log:
-        proc = subprocess.Popen([sys.executable, str(aaagent_bin), "worker", worker, "--quiet-wait"],
-                                cwd=project, stdout=log, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
-    for _ in range(50):
-        if worker_pid(project, worker):
-            break
-        time.sleep(0.1)
-    return proc.pid
+    with (workers_dir(project) / f"{worker}.lock").open("a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            existing = worker_pid(project, worker)
+            if existing:
+                return existing
+            aaagent_bin = Path(__file__).resolve().parents[2] / "bin" / "aaagent"
+            with log_file(project, worker).open("a") as log:
+                proc = subprocess.Popen(
+                    [sys.executable, str(aaagent_bin), "worker", worker, "--quiet-wait"],
+                    cwd=project, stdout=log, stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL, start_new_session=True)
+            for _ in range(50):
+                if worker_pid(project, worker):
+                    break
+                time.sleep(0.1)
+            return proc.pid
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def stop(project: Path, worker: str) -> bool:
@@ -155,6 +176,17 @@ def stop(project: Path, worker: str) -> bool:
     except ProcessLookupError:
         return False
     return True
+
+
+def stop_idle(project: Path, names: list[str]) -> tuple[list[str], list[str]]:
+    """Stop the daemons with no running or queued job; return (stopped, left running)."""
+    stopped, left = [], []
+    for name in names:
+        if running_job(project, name) or pending_jobs(project, name):
+            left.append(name)
+        elif stop(project, name):
+            stopped.append(name)
+    return stopped, left
 
 
 # -- queue ------------------------------------------------------------------
@@ -172,12 +204,28 @@ def enqueue(project: Path, job: dict) -> dict:
 
 
 def running_job(project: Path, worker: str) -> dict | None:
+    jobs = running_jobs(project, worker)
+    return jobs[0] if jobs else None
+
+
+def running_jobs(project: Path, worker: str) -> list[dict]:
+    """Every claimed job of a worker: several at once for the parallel reviewer pool."""
+    out = []
     for p in queue_dir(project, worker).glob("*.running.json"):
         try:
-            return json.loads(p.read_text())
+            out.append(json.loads(p.read_text()))
         except (OSError, json.JSONDecodeError):
             continue
-    return None
+    return out
+
+
+def read_activity(project: Path, worker: str, job_id: str) -> dict | None:
+    """The live activity record of a job, or None when it is missing or half-written."""
+    try:
+        data = json.loads(activity_file(project, worker, job_id).read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def pending_jobs(project: Path, worker: str) -> list[Path]:
@@ -257,6 +305,20 @@ def describe(event: dict, project: Path) -> str | None:
     return backends.describe("opencode", event, project)
 
 
+def clean(line: str) -> str:
+    """One short action for the live activity record, from a (possibly painted) describe line."""
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", str(line or ""))
+    lines = [part.strip() for part in text.splitlines() if part.strip()]
+    if not lines:
+        return ""
+    action = " ".join(lines[-1].split())
+    if action.startswith("» "):
+        action = "says: " + action[2:]
+    elif action == "»":
+        action = "says:"
+    return action[:160]
+
+
 def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
     backend = job.get("backend") or infer_backend(job["model"])
     cmd = backends.command(job, cfg)
@@ -282,6 +344,82 @@ def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
                                 env=env)
         _register_proc(job["id"], proc)
 
+        activity_path = activity_file(project, job["worker"], job["id"])
+        activity = {"job": job["id"], "worker": job["worker"], "task": job.get("task"),
+                    "phase": job.get("phase"), "round": job.get("round"), "started": started,
+                    "last_event": started, "last_action": "starting", "steps": 0,
+                    "tokens": {"input": 0, "output": 0}}
+        # Both the event loop and the trailing-edge flusher touch the record and the file.
+        # One lock per job keeps them from racing (and write_json's temp name is pid-only).
+        activity_lock = threading.Lock()
+        last_write = None
+        dirty = False
+        flush_timer = None
+        stopped = False
+
+        def write_activity() -> None:
+            """Never let a write error break the job."""
+            try:
+                write_json(activity_path, activity)
+            except OSError:
+                pass
+
+        def flush_activity() -> None:
+            """Publish the newest record about a second after the last write, even if the
+            backend goes quiet, so the UIs never show a stale action or a missing step."""
+            nonlocal flush_timer, last_write, dirty
+            with activity_lock:
+                if stopped or flush_timer is None:
+                    return                      # cancelled by a later write or by the cleanup
+                flush_timer = None
+                if not dirty:
+                    return
+                last_write = time.time()
+                dirty = False
+                write_activity()
+
+        def schedule_flush_locked(now: float) -> None:
+            """Call with `activity_lock` held."""
+            nonlocal flush_timer
+            if stopped or flush_timer is not None:
+                return
+            previous = last_write if last_write is not None else now
+            delay = min(1.0, max(0.05, 1.0 - (now - previous)))
+            flush_timer = threading.Timer(delay, flush_activity)
+            flush_timer.daemon = True
+            flush_timer.start()
+
+        def save_activity_locked(now: float, force: bool = False) -> None:
+            """At most one write a second; the first is immediate, the last is guaranteed by
+            the trailing-edge flush. Call with `activity_lock` held."""
+            nonlocal last_write, dirty, flush_timer
+            if stopped:
+                return
+            if not force and last_write is not None and now - last_write < 1.0:
+                dirty = True
+                schedule_flush_locked(now)
+                return
+            last_write = now
+            dirty = False
+            if flush_timer is not None:
+                flush_timer.cancel()
+                flush_timer = None
+            write_activity()
+
+        def update_activity(now: float, line: str | None) -> None:
+            """Change the record and decide on a write as one locked operation."""
+            with activity_lock:
+                activity["last_event"] = now
+                activity["tokens"] = dict(tokens)
+                if line:
+                    activity["steps"] += 1
+                    activity["last_action"] = clean(line)
+                    activity["last_event"] = now
+                save_activity_locked(now)
+
+        with activity_lock:
+            save_activity_locked(started, force=True)
+
         def kill():
             timed_out.set()
             try:
@@ -302,6 +440,7 @@ def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
                     event = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
+                now = time.time()
                 seen = backends.read_event(backend, event)
                 if seen["session"]:
                     session = seen["session"]
@@ -310,6 +449,7 @@ def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
                 tokens["input"] += seen["input"]
                 tokens["output"] += seen["output"]
                 line = backends.describe(backend, event, workdir)
+                update_activity(now, line)
                 if line:
                     print(line, file=out, flush=True)
             code = proc.wait()
@@ -322,6 +462,17 @@ def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
         finally:
             timer.cancel()
             _unregister_proc(job["id"])
+            if proc.stdout is not None:
+                proc.stdout.close()
+            with activity_lock:
+                stopped = True
+                if flush_timer is not None:
+                    flush_timer.cancel()
+                    flush_timer = None
+                try:
+                    activity_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     if timed_out.is_set():
         status, error = "timeout", f"killed after {job.get('timeout', cfg.job_timeout_seconds) / 60:.0f} minutes"
@@ -522,6 +673,12 @@ def serve(project: Path, worker: str, once: bool = False, quiet_wait: bool = Fal
     # A job left as .running by a crashed daemon is put back in the queue.
     for stale in queue_dir(project, worker).glob("*.running.json"):
         stale.rename(stale.with_name(stale.name.replace(".running.json", ".json")))
+    # Activity files of jobs this daemon ran before it died no longer describe live work.
+    for stale in activity_dir(project).glob(f"{worker}--*.json"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
 
     tag = paint(BOLD + worker_color(cfg, worker), f"[{worker}]")
     n = slots(cfg, worker)

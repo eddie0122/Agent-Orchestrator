@@ -14,8 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
-from aaagent import branching, models, session, status, tui  # noqa: E402
-from aaagent.config import Config  # noqa: E402
+from aaagent import branching, dispatch, driver, models, session, status, tui  # noqa: E402
+from aaagent import worker as worker_mod  # noqa: E402
+from aaagent.config import Config, set_toml_value  # noqa: E402
 
 
 def task(**over):
@@ -101,6 +102,16 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(s(task(status="failed", attention="failed")), "failed: needs you")
         self.assertEqual(s(task(status="x", round=1, next={"phase": "fix"})), "changes requested (round 1)")
         self.assertEqual(s(task(status="x", next={"phase": "commit"})), "approved, ready to commit")
+
+    def test_task_summary_shows_a_live_background_driver(self):
+        s = status.task_summary
+        self.assertEqual(s(task(status="awaiting_review", round=1,
+                                background={"pid": 42, "started": "now"})),
+                         "in review (round 1) · in background")
+        self.assertEqual(s(task(status="running", job={"phase": "implement", "worker": "worker1"},
+                                background={"pid": 42, "started": "now"})),
+                         "implementing · worker1 · bg")
+        self.assertEqual(s(task(status="awaiting_review", round=1)), "in review (round 1)")
 
     def test_worker_summary(self):
         w = {"name": "worker1", "state": "running", "queued": 1,
@@ -205,9 +216,9 @@ class RowsTest(unittest.TestCase):
         d = data([task(status="awaiting_review", round=1, files=FILES)])
         rows = status.rows(d)
         self.assertEqual([r.kind for r in rows],
-                         ["header", "planner", "header", "reviewer", "header", "worker", "worker",
-                          "add_worker", "header", "note", "header", "task"])
-        self.assertEqual(rows[8].text, "SESSIONS")
+                         ["header", "planner", "header", "reviewer", "review_rounds", "header",
+                          "worker", "worker", "add_worker", "header", "note", "header", "task"])
+        self.assertEqual(rows[9].text, "SESSIONS")
         self.assertTrue(rows[-1].text.startswith("▸ 004 health"))
         rows = status.rows(d, {"004-health"})
         self.assertEqual([r.text for r in rows if r.kind == "file"], ["plan.md", "report-1.md", "review-1.md"])
@@ -317,6 +328,24 @@ class RowsTest(unittest.TestCase):
         d["reviewer"] = "missing"
         self.assertEqual(status.reviewer_summary(d), "missing")
 
+    def test_review_rounds_row_follows_the_reviewer(self):
+        rows = status.rows(data())
+        selectable = [r.id for r in rows if r.selectable]
+        self.assertEqual(selectable[:3], ["planner", "reviewer", "review_rounds"])
+        row = next(r for r in rows if r.id == "review_rounds")
+        self.assertEqual(row.kind, "review_rounds")
+        self.assertEqual(row.text, "review rounds")
+        self.assertEqual(row.detail, "max 3 per task")
+        self.assertEqual(row.indent, 1)
+        self.assertEqual(row.ref, {"max_review_rounds": 3})
+
+    def test_review_rounds_row_shows_the_saved_limit(self):
+        d = data()
+        d["flow"] = {"max_review_rounds": 7}
+        row = next(r for r in status.rows(d) if r.id == "review_rounds")
+        self.assertEqual(row.detail, "max 7 per task")
+        self.assertEqual(row.ref["max_review_rounds"], 7)
+
     def test_add_worker_row_is_the_last_worker_row(self):
         rows = status.rows(data())
         add = next(r for r in rows if r.id == "add_worker")
@@ -364,6 +393,30 @@ class StatusDataTest(unittest.TestCase):
         worker_entry = status.status_data(self.project(), cfg)["workers"][0]
         self.assertTrue(worker_entry["default"])
         self.assertFalse(worker_entry["fallback"])
+
+    def test_flow_reports_the_review_round_limit(self):
+        cfg = Config({"flow": {"max_review_rounds": 7}, "reviewer": {"model": "planner"}})
+        self.assertEqual(status.status_data(self.project(), cfg)["flow"],
+                         {"max_review_rounds": 7})
+
+    def test_tasks_carry_the_background_driver(self):
+        from aaagent import tasks
+        project = self.project()
+        from aaagent.config import AGENT_DIR_NAME
+        path = project / AGENT_DIR_NAME / "tasks" / "001-x"
+        path.mkdir(parents=True)
+        (path / "state.json").write_text('{"status": "running"}\n')
+        cfg = Config({"workers": {"worker1": {"model": "sonnet"}},
+                      "reviewer": {"model": "planner"}})
+        record = {"pid": 42, "started": "2026-11-29T10:00:00+0000"}
+        with mock.patch.object(driver, "running", return_value=record):
+            entry = status.status_data(project, cfg)["tasks"][0]
+            line = dispatch.status_line(tasks.Task(project, path), cfg)
+        self.assertEqual(entry["background"], {"pid": 42, "started": record["started"]})
+        self.assertIn("running in the background (pid 42)", line)
+        with mock.patch.object(driver, "running", return_value=None):
+            entry = status.status_data(project, cfg)["tasks"][0]
+        self.assertIsNone(entry["background"])
 
 
 class TextTest(unittest.TestCase):
@@ -611,6 +664,12 @@ class KeysTest(unittest.TestCase):
         self.ui.selected = "planner"
         self.assertIsNone(self.press(10), "enter on the planner row still means nothing")
         self.assertEqual(self.press("v"), ("model", "reviewer"))
+
+    def test_review_rounds_key_and_row(self):
+        self.assertEqual(self.press("L"), ("review_rounds",))
+        self.ui.selected = "review_rounds"
+        self.assertEqual(self.press(10), ("review_rounds",))
+        self.assertEqual(self.press(curses.KEY_RIGHT), ("review_rounds",))
 
     def test_branch_mode_key(self):
         self.assertEqual(self.press("B"), ("branch_mode",))
@@ -889,6 +948,33 @@ class ActTest(unittest.TestCase):
         self.assertEqual(self.dash.ui.prompt.action, ("model_pick", "planner"))
         self.dash.act(("model_pick", "planner", "sonnet"))
         self.assertEqual([i[1] for i in self.dash.ui.picker.items], ["user", "project"])
+
+    def test_review_rounds_picker_validates_then_saves(self):
+        self.dash.act(("review_rounds",))
+        picker = self.dash.ui.picker
+        self.assertEqual(picker.title, "max review rounds per task")
+        self.assertEqual([i[1] for i in picker.items],
+                         [str(n) for n in range(1, 11)] + [tui.TYPE_NEW])
+        self.assertEqual(picker.items[2][2], "current")
+        self.assertEqual(picker.items[-1][0], "type a number…")
+
+        self.dash.act(("review_rounds_pick", tui.TYPE_NEW))
+        self.assertEqual(self.dash.ui.prompt.action, ("review_rounds_pick",))
+        self.dash.act(("review_rounds_pick", "abc"))
+        self.assertIsNone(self.dash.ui.picker)
+        self.assertEqual(self.dash.ui.message,
+                         "max review rounds must be a whole number from 1 to 50")
+
+        self.dash.act(("review_rounds_pick", "5"))
+        self.assertEqual([i[1] for i in self.dash.ui.picker.items], ["user", "project"])
+        self.dash.act(("review_rounds_save", "5", "user"))
+        self.assertIn("max review rounds: 5", self.dash.ui.message)
+        self.assertEqual(self.dash.data["flow"]["max_review_rounds"], 5)
+
+    def test_review_rounds_picker_lists_an_out_of_range_current_value_first(self):
+        set_toml_value(self.user, "flow", "max_review_rounds", 12)
+        self.dash.act(("review_rounds",))
+        self.assertEqual(self.dash.ui.picker.items[0], ("12", "12", "current"))
 
     def test_picker_can_pick_which_target(self):
         self.dash.act(("model", None))
@@ -1180,6 +1266,115 @@ class TailTest(unittest.TestCase):
             log.write_text("".join(f"\033[36mline {i}\033[0m\n" for i in range(5000)))
             self.assertEqual(tui.tail(log, 2), ["line 4998", "line 4999"])
             self.assertEqual(tui.tail(Path(d) / "missing", 3), [])
+
+
+class ActivityViewTest(unittest.TestCase):
+    """Live worker activity, as the dashboard reads it from status data."""
+
+    def activity(self, **over):
+        base = {"job": "job-1", "worker": "worker1", "task": "052-live-activity",
+                "phase": "implement", "round": 1, "started": 1000.0, "last_event": 1005.0,
+                "last_action": "edit lib/foo.py", "steps": 23,
+                "tokens": {"input": 12300, "output": 4100}, "elapsed": 252.0, "quiet": 5.0,
+                "max_rounds": 3, "task_title": "live activity"}
+        base.update(over)
+        return base
+
+    def running_worker(self, **over):
+        return worker("worker1", "running",
+                      job={"task": "052-live-activity", "phase": "implement", "round": 1},
+                      **over)
+
+    def test_duration_rounds_down_and_clamps_negatives(self):
+        self.assertEqual(status.duration(45), "45s")
+        self.assertEqual(status.duration(252), "4m12s")
+        self.assertEqual(status.duration(3900), "1h05m")
+        self.assertEqual(status.duration(-5), "0s")
+        self.assertEqual(status.duration(None), "0s")
+
+    def test_worker_summary_shows_round_elapsed_steps_and_quiet(self):
+        w = self.running_worker(activity=self.activity())
+        self.assertEqual(status.worker_summary(w),
+                         "implementing 052 r1/3 · 4m12s · 23 steps · deepseek-v4.1-flash")
+        w["activity"]["quiet"] = 185
+        self.assertEqual(status.worker_summary(w),
+                         "implementing 052 r1/3 · 4m12s · 23 steps · deepseek-v4.1-flash · quiet 3m")
+        w["activity"].pop("steps")
+        self.assertNotIn("steps", status.worker_summary(w))
+        self.assertEqual(status.worker_running_text(self.running_worker()),
+                         "implementing 052 r1")
+
+    def test_task_summary_shows_running_progress_and_waiting(self):
+        t = task(status="running", job={"phase": "implement", "round": 1, "worker": "worker1"},
+                 max_rounds=3, activity=self.activity())
+        self.assertEqual(status.task_summary(t), "implementing r1/3 · worker1 · 4m12s")
+        t["waiting"] = {"worker": "worker1", "behind": "051-busy"}
+        self.assertEqual(status.task_summary(t), "queued for worker1 (busy with 051)")
+        t["waiting"] = {"worker": "worker1", "behind": None}
+        self.assertEqual(status.task_summary(t), "queued for worker1")
+
+    def test_rows_add_a_non_selectable_activity_line(self):
+        d = data(workers=[self.running_worker(activity=self.activity())])
+        rows = status.rows(d)
+        by_id = {r.id: r for r in rows}
+        self.assertIn("activity:worker1", by_id)
+        row = by_id["activity:worker1"]
+        self.assertEqual(row.kind, "activity")
+        self.assertEqual(row.text, "↳ edit lib/foo.py")
+        self.assertEqual(row.detail, "5s ago")
+        self.assertEqual(row.style, "dim")
+        self.assertEqual(row.indent, 3)
+        self.assertFalse(row.selectable)
+        self.assertEqual(by_id["worker:worker1"].style, "running")
+
+        quiet = self.activity(quiet=200)
+        d = data(workers=[self.running_worker(activity=quiet)])
+        by_id = {r.id: r for r in status.rows(d)}
+        self.assertEqual(by_id["activity:worker1"].style, "warn")
+        self.assertEqual(by_id["activity:worker1"].detail, "3m20s ago")
+        self.assertEqual(by_id["worker:worker1"].style, "warn")
+
+    def test_reviewer_row_gets_an_activity_line_too(self):
+        d = data(reviewer="reviewer", review=review_model(
+            state="running", job={"task": "052-live-activity", "phase": "review", "round": 1},
+            activity=self.activity()))
+        by_id = {r.id: r for r in status.rows(d)}
+        self.assertEqual(by_id["activity:reviewer"].text, "↳ edit lib/foo.py")
+        self.assertEqual(by_id["reviewer"].style, "running")
+
+    def test_status_data_enriches_running_and_waiting_tasks(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        project = Path(tmp.name)
+        cfg = Config({"workers": {"worker1": {"model": "sonnet"}},
+                      "reviewer": {"model": "planner"}})
+        q = worker_mod.queue_dir(project, "worker1")
+        q.mkdir(parents=True)
+        now = time.time()
+        base = {"worker": "worker1", "phase": "implement", "round": 1, "created": now}
+        worker_mod.write_json(q / "j1.json", {**base, "id": "j1", "task": "052-waiting"})
+        worker_mod.write_json(q / "j2.running.json", {**base, "id": "j2", "task": "051-busy"})
+        worker_mod.write_json(worker_mod.activity_file(project, "worker1", "j2"),
+                          self.activity(job="j2", started=now - 60, last_event=now - 5))
+        for tid, job_id in (("051-busy", "j2"), ("052-waiting", "j1")):
+            state = project / ".aaagent" / "tasks" / tid
+            state.mkdir(parents=True)
+            worker_mod.write_json(state / "state.json", {
+                "id": tid, "status": "running", "worker": "worker1",
+                "current_job": {"id": job_id, "phase": "implement", "round": 1,
+                                "worker": "worker1"}})
+
+        d = status.status_data(project, cfg)
+        found = {t["id"]: t for t in d["tasks"]}
+        self.assertEqual(found["051-busy"]["max_rounds"], 3)
+        self.assertIsNone(found["051-busy"]["waiting"])
+        self.assertEqual(found["051-busy"]["activity"]["steps"], 23)
+        self.assertEqual(found["051-busy"]["activity"]["task_title"], "busy")
+        self.assertEqual(found["052-waiting"]["waiting"],
+                         {"worker": "worker1", "behind": "051-busy"})
+        self.assertIsNone(found["052-waiting"]["activity"])
+        self.assertEqual(d["workers"][0]["activity"]["steps"], 23)
+        self.assertIn("r1/3", status.task_summary(found["051-busy"]))
 
 
 if __name__ == "__main__":

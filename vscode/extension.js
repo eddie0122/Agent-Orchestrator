@@ -333,7 +333,7 @@ function activate(context) {
         "Switch to this session? The current chat closes.",
         {
           modal: true,
-          detail: "A worker is still running. Its job keeps going, and the new chat lists the unfinished task so Opus can pick it up.",
+          detail: "Workers and running dispatches keep going in the background, and the new chat lists the unfinished task so Opus can pick it up.",
         },
         "Switch");
       if (ok !== "Switch") return;
@@ -510,6 +510,42 @@ function activate(context) {
     await refresh();
   }
 
+  /** How many implement/fix rounds a task gets before aaagent stops and asks the user. */
+  async function selectReviewRounds() {
+    const p = project();
+    if (!p) return;
+    const current = ((store.data && store.data.flow) || {}).max_review_rounds || 3;
+    const choice = await vscode.window.showQuickPick(model.reviewRoundsChoices(current), {
+      placeHolder: "Max review rounds per task (aaagent asks you after that many rounds without approval)",
+      matchOnDescription: true,
+    });
+    if (!choice) return;
+    let n;
+    if (choice.custom) {
+      const answer = await vscode.window.showInputBox({
+        prompt: "Max review rounds (1–50)",
+        value: String(current),
+        validateInput: (t) => model.parseReviewRounds(t) ? null : "Enter a whole number from 1 to 50",
+        ignoreFocusOut: true,
+      });
+      n = model.parseReviewRounds(answer);
+      if (!n) return;
+    } else {
+      n = choice.value;
+    }
+    const scope = await vscode.window.showQuickPick([
+      { label: "All projects", description: "~/.config/aaagent/config.toml", project: false },
+      { label: "This project only", description: ".aaagent/config.toml", project: true },
+    ], { placeHolder: "Save where?" });
+    if (!scope) return;
+    const out = await cli.exec(p, ["review-rounds", String(n), ...(scope.project ? ["--project"] : [])]);
+    const text = model.short(out, 300);
+    const notable = out.split("\n").some((line) => /^(warning|note):/.test(line.trim()));
+    if (notable) await vscode.window.showWarningMessage(text);
+    else await vscode.window.showInformationMessage(text);
+    await refresh();
+  }
+
   function command(id, fn) {
     sub(vscode.commands.registerCommand(id, async (...args) => {
       try {
@@ -534,7 +570,7 @@ function activate(context) {
         "Start a new chat? The current chat closes.",
         {
           modal: true,
-          detail: "A worker is still running. Its job keeps going, and the new chat lists the unfinished task so Opus can pick it up.",
+          detail: "Workers and running dispatches keep going in the background, and the new chat lists the unfinished task so Opus can pick it up.",
         },
         "New Chat");
       if (ok !== "New Chat") return;
@@ -561,6 +597,8 @@ function activate(context) {
   command("aaagent.selectThinking", (node) => selectThinking(node));
 
   command("aaagent.selectReviewer", () => selectReviewer());
+
+  command("aaagent.selectReviewRounds", () => selectReviewRounds());
 
   command("aaagent.selectBranchMode", () => selectBranchMode());
 

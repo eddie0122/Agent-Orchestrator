@@ -9,9 +9,9 @@ import tomllib
 from pathlib import Path
 
 from .config import (PLANNER_CHOICES, PLANNER_THINKING, PLANNER_MODEL_ALIASES, REVIEWER,
-                     BACKENDS, WORKER_THINKING_FALLBACK, Config, file_worker_names,
-                     project_config_path, seed_workers, remove_toml_section, set_toml_value,
-                     user_config_path)
+                     BACKENDS, WORKER_THINKING_FALLBACK, MIN_REVIEW_ROUNDS, MAX_REVIEW_ROUNDS,
+                     Config, file_worker_names, project_config_path, seed_workers,
+                     remove_toml_section, set_toml_value, user_config_path)
 from .tasks import FlowError
 PLANNER = "planner"
 PLANNER_ALIASES = {"planner", "orchestrator", "claude"}
@@ -245,6 +245,32 @@ def set_reviewer(project: Path, cfg_scope_project: bool, value: str) -> list[str
     if value.lower() in PLANNER_MODEL_ALIASES:
         return set_model(project, cfg_scope_project, REVIEWER, "planner")
     return set_model(project, cfg_scope_project, REVIEWER, value)
+
+
+# -- how many rounds a task gets before aaagent asks ---------------------------
+
+REVIEW_ROUNDS_ERROR = "max review rounds must be a whole number from 1 to 50"
+
+
+def set_review_rounds(project: Path, project_scope: bool, value) -> list[str]:
+    """Save `[flow] max_review_rounds` and return the lines to show the user."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise FlowError(REVIEW_ROUNDS_ERROR)
+    if not MIN_REVIEW_ROUNDS <= n <= MAX_REVIEW_ROUNDS:
+        raise FlowError(REVIEW_ROUNDS_ERROR)
+    path = project_config_path(project) if project_scope else user_config_path()
+    try:
+        set_toml_value(path, "flow", "max_review_rounds", n)
+    except ValueError as exc:
+        raise FlowError(str(exc)) from exc
+    notes = [f"max review rounds: {n}  (saved to {path})"]
+    if Config.load(project).max_review_rounds != n:
+        notes.append(f"note: {project_config_path(project)} overrides this; "
+                     "use --project to change it there")
+    notes.append("applies to the next dispatch of every task")
+    return notes
 
 
 # -- thinking levels -----------------------------------------------------------

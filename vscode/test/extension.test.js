@@ -72,7 +72,6 @@ test("manifest: every command in a menu is declared, and every declared command 
 
 test("activate() against a real project", async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aaagent-ext-"));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   isolateUserConfig(t, tmp);
   const project = path.join(tmp, "proj");
   fs.mkdirSync(project);
@@ -88,7 +87,18 @@ test("activate() against a real project", async (t) => {
   const ext = require("../extension");
   const ctx = { subscriptions: [] };
   const api = ext.activate(ctx);
-  t.after(() => ctx.subscriptions.forEach((d) => d.dispose && d.dispose()));
+  // ensureWorkers starts real daemons. Kill them before removing the project directory:
+  // killer locates daemons through .aaagent/workers/*.pid, which lives in that directory.
+  t.after(() => {
+    try {
+      cp.execFileSync(AAAGENT, ["kill"], {
+        cwd: project, timeout: 30000, stdio: "ignore",
+        env: { ...process.env, AAAGENT_PROJECT: project },
+      });
+    } catch { /* nothing started */ }
+    ctx.subscriptions.forEach((d) => d.dispose && d.dispose());
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
   await api.refresh();
 
   // every declared command is registered
@@ -123,11 +133,19 @@ test("activate() against a real project", async (t) => {
   assert.strictEqual(gitTreeItem.description, `on ${checkout}`);
   assert.strictEqual(gitTreeItem.contextValue, "git");
   assert.strictEqual(gitTreeItem.command.command, "aaagent.selectBranchMode");
-  assert.strictEqual(reviewerTree.getChildren().length, 1);
+  assert.strictEqual(reviewerTree.getChildren().length, 2);
   const reviewerItem = reviewerTree.getTreeItem(reviewerTree.getChildren()[0]);
   assert.strictEqual(reviewerItem.label, "Planner (the chat)");
   assert.strictEqual(reviewerItem.contextValue, "reviewer.planner");
   assert.strictEqual(reviewerItem.command.command, "aaagent.selectReviewer");
+  const roundsNode = reviewerTree.getChildren()[1];
+  assert.strictEqual(roundsNode.kind, "rounds");
+  const roundsItem = reviewerTree.getTreeItem(roundsNode);
+  assert.strictEqual(roundsItem.label, "Review rounds");
+  assert.strictEqual(roundsItem.description,
+    `max ${api.store.data.flow.max_review_rounds} per task`);
+  assert.strictEqual(roundsItem.contextValue, "reviewRounds");
+  assert.strictEqual(roundsItem.command.command, "aaagent.selectReviewRounds");
   assert.strictEqual(rec.context["aaagent.reviewerIsModel"], false);
 
   // a task with a plan, a (hand-written) report and a review
@@ -171,7 +189,11 @@ test("activate() against a real project", async (t) => {
   const names = rec.terminals.map((x) => x.name);
   assert.deepStrictEqual(names, ["aaagent: worker1", "aaagent: worker2", "aaagent: chat"]);
   const [ds, glm, chat] = rec.terminals;
-  assert.deepStrictEqual(ds.creationOptions.shellArgs, ["worker", "worker1"]);
+  // Workers are daemons; their terminals only follow the log.
+  assert.deepStrictEqual(ds.creationOptions.shellArgs, ["logs", "-f", "-n", "40", "worker1"]);
+  assert.deepStrictEqual(glm.creationOptions.shellArgs, ["logs", "-f", "-n", "40", "worker2"]);
+  assert.ok(fs.existsSync(path.join(project, ".aaagent", "workers", "worker1.pid")),
+            "workers start ran before the terminals were created");
   assert.strictEqual(ds.creationOptions.shellPath, AAAGENT);
   assert.strictEqual(glm.creationOptions.location.parentTerminal, ds);
   assert.deepStrictEqual(chat.creationOptions.shellArgs, ["start", "--no-workers"]);
@@ -310,9 +332,25 @@ test("activate() against a real project", async (t) => {
   assert.strictEqual(rec.context["aaagent.reviewerIsModel"], true);
   const modelReviewerItem = reviewerTree.getTreeItem(reviewerTree.getChildren()[0]);
   assert.strictEqual(modelReviewerItem.label, "glm-5.3-flash");
-  assert.strictEqual(modelReviewerItem.contextValue, "reviewer.model.stopped");
+  // ensureWorkers started the reviewer daemon, so it is idle rather than stopped.
+  assert.strictEqual(modelReviewerItem.contextValue, "reviewer.model.idle");
   assert.strictEqual(modelReviewerItem.command.command, "aaagent.showReviewer");
   assert.strictEqual(rec.treeViews["aaagent.workers"].description, "default: worker1 · fallback: worker2");
+
+  // Change Review Rounds…: pick 5 and save to this project only.
+  rec.quickPicks = [
+    (items) => items.find((i) => i.value === 5),
+    (items) => items.find((i) => i.project === true),
+  ];
+  await rec.commands.get("aaagent.selectReviewRounds")();
+  assert.match(fs.readFileSync(path.join(project, ".aaagent", "config.toml"), "utf8"),
+    /max_review_rounds = 5/);
+  assert.ok(rec.messages.some(([lvl, m]) => lvl === "info" && /max review rounds: 5/.test(m)),
+    JSON.stringify(rec.messages));
+  await api.refresh();
+  assert.strictEqual(api.store.data.flow.max_review_rounds, 5);
+  const changedRounds = reviewerTree.getChildren().find((n) => n.kind === "rounds");
+  assert.strictEqual(reviewerTree.getTreeItem(changedRounds).description, "max 5 per task");
 
   // Change Reviewer Thinking… targets the reviewer, not the planner.
   rec.quickPicks = [
@@ -653,7 +691,6 @@ test("not a git repository and missing CLI show the right welcome state", async 
 
 test("the new-chat marker starts a fresh chat with its prompt", async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aaagent-ext-"));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   isolateUserConfig(t, tmp);
   const project = fs.realpathSync(fs.mkdtempSync(path.join(tmp, "proj-")));
   sh(project, "git", ["init", "-q"]);
@@ -668,7 +705,17 @@ test("the new-chat marker starts a fresh chat with its prompt", async (t) => {
   const ext = require("../extension");
   const ctx = { subscriptions: [] };
   const api = ext.activate(ctx);
-  t.after(() => ctx.subscriptions.forEach((d) => d.dispose && d.dispose()));
+  // Kill the daemons before removing the project directory that holds their pid files.
+  t.after(() => {
+    try {
+      cp.execFileSync(AAAGENT, ["kill"], {
+        cwd: project, timeout: 30000, stdio: "ignore",
+        env: { ...process.env, AAAGENT_PROJECT: project },
+      });
+    } catch { /* nothing started */ }
+    ctx.subscriptions.forEach((d) => d.dispose && d.dispose());
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
   await api.refresh();
 
   // The request has its own watcher, next to the refresh and image-fetch ones.
@@ -768,4 +815,21 @@ test("a committed task's diff comes from aaagent diff, so it works in No Git", a
   const failed = new DiffProvider({ diff: async () => { throw new Error("boom"); } });
   assert.match(await failed.provideTextDocumentContent(uri("abc123")),
     /^Could not load the changes for 001-health-endpoint:\nboom$/);
+});
+
+test("a quiet worker's warning icon reaches the Workers tree", () => {
+  const { WorkersProvider } = require("../src/tree");
+  const w = { name: "worker1", model: "opencode-go/deepseek-v4.1-flash", state: "running",
+    job: { task: "052-live-activity", phase: "implement", round: 1 }, queued: 0,
+    activity: { task_title: "live activity", phase: "implement", round: 1, started: 0,
+      elapsed: 200, quiet: 200, steps: 3, tokens: { input: 100, output: 10 },
+      last_action: "edit lib/foo.py", max_rounds: 3 } };
+  const tree = new WorkersProvider({ data: { workers: [w] } });
+  const children = tree.getChildren();
+  assert.strictEqual(children.length, 1, "a running worker still has no children");
+  const item = tree.getTreeItem(children[0]);
+  assert.strictEqual(item.iconPath.id, "warning");
+  assert.strictEqual(item.iconPath.color.id, "problemsWarningIcon.foreground");
+  assert.match(item.description, /quiet 3m$/);
+  assert.match(item.tooltip, /last: edit lib\/foo\.py \(3m20s ago\)/);
 });

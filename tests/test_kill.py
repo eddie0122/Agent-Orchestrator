@@ -297,6 +297,20 @@ class KillTest(unittest.TestCase):
         self.assertEqual(done.stdout.strip().splitlines()[-1],
                          "no aaagent processes are running in this project")
 
+    def test_a_background_dispatch_is_found_by_its_project_env(self):
+        proc = subprocess.Popen([sys.executable, "-c", SLEEP, "aaagent", "dispatch", "001-x"],
+                                env=self.env(), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        self.ready(proc, self.env())
+
+        targets, spared = killer.find_targets(self.project)
+
+        self.assertIn(proc.pid, self.pids(targets))
+        self.assertNotIn(proc.pid, self.pids(spared))
+        role = next(t.role for t in targets if t.pid == proc.pid)
+        self.assertEqual(role, "aaagent dispatch")
+
 
 if __name__ == "__main__":
     unittest.main()

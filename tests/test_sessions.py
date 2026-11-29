@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
-from aaagent import sessions, tasks  # noqa: E402
+from aaagent import session, sessions, tasks  # noqa: E402
 from aaagent.config import Config  # noqa: E402
 from aaagent.tasks import FlowError  # noqa: E402
 
@@ -596,6 +596,14 @@ class SessionsTest(unittest.TestCase):
         with mock.patch.object(session, "launch", return_value=0) as launch:
             self.assertEqual(cli.main(["--session", "abcd"]), 0)
         self.assertEqual(launch.call_args.kwargs["session_ref"], "abcd")
+
+    def test_the_chat_script_stops_only_idle_workers(self):
+        env = session.session_env(self.project)
+        script = session._write_chat_script(self.project, ["claude", "hi"], env,
+                                            "tmux kill-window")
+        text = script.read_text()
+        self.assertIn("stop --idle >/dev/null 2>&1", text)
+        self.assertIn("claude hi", text)
 
 
 if __name__ == "__main__":

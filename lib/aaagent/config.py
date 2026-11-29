@@ -41,6 +41,12 @@ REVIEWER = "reviewer"
 # Values of `[reviewer].model` that mean "the chat (the planner) reviews each round".
 PLANNER_MODEL_ALIASES = ("planner", "orchestrator", "chat")
 
+# `[flow] max_review_rounds`: the implement/fix rounds a task gets without approval before
+# aaagent stops and asks the user. The getter honours any whole number >= 1; the 1..50
+# range is what the setters accept. Bad values fall back to the default (3).
+MIN_REVIEW_ROUNDS = 1
+MAX_REVIEW_ROUNDS = 50
+
 
 def infer_backend(model: str) -> str:
     """opencode model ids are `provider/model`; Claude model names have no slash."""
@@ -288,7 +294,16 @@ class Config:
 
     @property
     def max_review_rounds(self) -> int:
-        return int(self.flow.get("max_review_rounds", 3))
+        value = self.flow.get("max_review_rounds", 3)
+        # Floats (including TOML's `inf`) and booleans are not whole numbers. A limit
+        # above 50 written by hand is still honoured; only the setters cap it at 50.
+        if isinstance(value, (bool, float)):
+            return 3
+        try:
+            n = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return 3
+        return n if n >= MIN_REVIEW_ROUNDS else 3
 
     @property
     def fallback_after_failed_reviews(self) -> int:
@@ -336,12 +351,13 @@ class Config:
         return "current"
 
 
-def set_toml_value(path: Path, section: str, key: str, value: str) -> None:
+def set_toml_value(path: Path, section: str, key: str, value: str | int) -> None:
     """Set `key = value` in `[section]`, keeping comments and the rest of the file.
 
-    The file is created when missing. When the result would not read back as the same
-    value (for example a config that uses inline tables), ValueError is raised and the
-    file is left untouched.
+    `value` may be a string (written as a TOML string) or an int (written as a TOML
+    integer). The file is created when missing. When the result would not read back as
+    the same value (for example a config that uses inline tables), ValueError is raised
+    and the file is left untouched.
     """
     text = path.read_text() if path.is_file() else ""
     header_re = re.compile(rf"^\s*\[{re.escape(section)}\]\s*(#.*)?$")

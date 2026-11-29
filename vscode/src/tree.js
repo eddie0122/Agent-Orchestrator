@@ -51,7 +51,7 @@ class PlannerProvider {
   }
 }
 
-/** The Reviewer view: one node, the chat or the reviewer job. */
+/** The Reviewer view: the chat or the reviewer job, plus the review round limit. */
 class ReviewerProvider {
   constructor(store) {
     this.store = store;
@@ -64,8 +64,13 @@ class ReviewerProvider {
   }
 
   getTreeItem(node) {
-    const item = toTreeItem(model.reviewerItem(node));
-    item.command = model.plannerReviews(node)
+    if (node.kind === "rounds") {
+      const item = toTreeItem(model.reviewRoundsItem(node.data));
+      item.command = { command: "aaagent.selectReviewRounds", title: "Change Review Rounds", arguments: [node] };
+      return item;
+    }
+    const item = toTreeItem(model.reviewerItem(node.data));
+    item.command = model.plannerReviews(node.data)
       ? { command: "aaagent.selectReviewer", title: "Change Reviewer", arguments: [node] }
       : { command: "aaagent.showReviewer", title: "Show Reviewer Output", arguments: [node] };
     return item;
@@ -73,7 +78,11 @@ class ReviewerProvider {
 
   getChildren(node) {
     if (node) return [];
-    return this.store.data ? [this.store.data] : [];
+    if (!this.store.data) return [];
+    return [
+      { kind: "reviewer", data: this.store.data },
+      { kind: "rounds", data: this.store.data },
+    ];
   }
 }
 

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import branching, dispatch, gitutil, killer, models, session, sessions, status, tasks, worker
-from .config import Config
+from .config import Config, MAX_REVIEW_ROUNDS, MIN_REVIEW_ROUNDS
 from .status import Row
 from .tasks import FlowError
 
@@ -38,6 +38,7 @@ HELP = [
     ("m", "change a model: the selected row's (planner, reviewer or worker), or pick which"),
     ("t", "change a thinking level (the same rows as m)"),
     ("v", "choose who reviews each round: the planner (the chat) or a model"),
+    ("L", "change how many review rounds a task gets before aaagent asks you"),
     ("B", "git mode: current branch, new branch, new branch + pull request (ask or auto), or no git"),
     ("+", "add a worker (pick its model)"),
     ("-", "remove the selected worker (asks first)"),
@@ -150,7 +151,7 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
     """Apply one key press to the UI state. Returns an action for the caller to carry out:
     ("quit",) ("refresh",) ("open", path, title) ("diff", task_id) ("abandon", task_id)
     ("restore",) ("open_session", session_id) ("delete_session", session_id) ("new_chat",)
-    ("help",) ("model", target) ("thinking", target) ("add_worker",)
+    ("help",) ("model", target) ("thinking", target) ("review_rounds",) ("add_worker",)
     ("remove_worker", name) ("branch_mode",) ("kill_all",), or None when the key only changed
     what is shown.
     `reviewer_job` says whether a model reviews each round (so the reviewer has output).
@@ -242,6 +243,8 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
         return ("thinking", _target_of(row))
     if key == ord("v"):
         return ("model", "reviewer")
+    if key == ord("L"):
+        return ("review_rounds",)
     if key == ord("B"):
         return ("branch_mode",)
     if key == ord("+"):
@@ -282,6 +285,8 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
                 return ("model", "reviewer")
             ui.output_worker = "reviewer"
             ui.message = "showing reviewer output"
+        elif row.kind == "review_rounds":
+            return ("review_rounds",)
         elif row.kind == "worker":
             ui.output_worker = row.text
             ui.message = f"showing {row.text} output"
@@ -645,6 +650,29 @@ class Dashboard:
                 notes = models.set_thinking(self.project, scope == "project", target, level)
                 self.load()
                 self.ui.message = "; ".join(notes)
+            elif name == "review_rounds":
+                self.pick_review_rounds()
+            elif name == "review_rounds_pick":
+                value = action[1]
+                if value == TYPE_NEW:
+                    self.ui.picker = None
+                    self.ui.prompt = Prompt(
+                        f"max review rounds ({MIN_REVIEW_ROUNDS}-{MAX_REVIEW_ROUNDS}): ",
+                        action=("review_rounds_pick",))
+                else:
+                    try:
+                        n = int(value)
+                    except (TypeError, ValueError, OverflowError):
+                        n = 0
+                    if not MIN_REVIEW_ROUNDS <= n <= MAX_REVIEW_ROUNDS:
+                        self.ui.picker = None
+                        self.ui.message = models.REVIEW_ROUNDS_ERROR
+                    else:
+                        self.pick_scope(("review_rounds_save", value))
+            elif name == "review_rounds_save":
+                notes = models.set_review_rounds(self.project, action[2] == "project", action[1])
+                self.load()
+                self.ui.message = "; ".join(notes[:2])
             elif name == "branch_mode":
                 self.pick_branch_mode()
             elif name == "branch_mode_pick":
@@ -715,6 +743,17 @@ class Dashboard:
         items = [(name, name, "") for name in models.new_worker_choices(cfg)]
         items.append(("type a name…", TYPE_NEW, ""))
         self.ui.picker = Picker("model for the new worker", items, action=("add_worker_pick",))
+
+    def pick_review_rounds(self) -> None:
+        """1–10, the current value when it is outside that range, or a typed number."""
+        now = Config.load(self.project).max_review_rounds
+        items = []
+        if now > 10:
+            items.append((str(now), str(now), "current"))
+        items += [(str(n), str(n), "current" if n == now else "") for n in range(1, 11)]
+        items.append(("type a number…", TYPE_NEW, ""))
+        self.ui.picker = Picker("max review rounds per task", items,
+                                action=("review_rounds_pick",))
 
     def pick_branch_mode(self) -> None:
         """Where tasks commit: the checked-out branch, a new one, a new one plus a PR, or no git."""
@@ -802,7 +841,17 @@ class Dashboard:
         y = top + list_height
         who = output_worker(self.ui, self.data, _task_of(selected, rows))
         follow = "" if self.ui.output_worker else " (following)"
-        self.rule(y, f"{who} output{follow}" if who else "worker output", width)
+        header = f"{who} output{follow}" if who else "worker output"
+        entry = None
+        if who:
+            entry = next((w for w in (self.data or {}).get("workers") or [] if w.get("name") == who), None)
+            if entry is None and who == "reviewer":
+                entry = (self.data or {}).get("review")
+            if isinstance(entry, dict):
+                summary = status.worker_running_text(entry)
+                if summary:
+                    header += f" · {summary}"
+        self.rule(y, header, width)
         lines = tail(worker.log_file(self.project, who), out_height) if who else []
         if not lines:
             self.put(y + 1, 1, "nothing yet", self.styles["dim"])
@@ -877,7 +926,7 @@ class Dashboard:
         if self.ui.view:
             hints = "↑↓ scroll  space page  q back"
         else:
-            hints = "enter open  d diff  m model  t thinking  v reviewer  B branch  a abandon"
+            hints = "enter open  d diff  m model  t thinking  v reviewer  L rounds  B branch  a abandon"
             row = self.selected_row()
             if row and row.kind == "worker":
                 hints += "  + add  - remove"

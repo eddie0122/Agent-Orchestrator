@@ -5,6 +5,68 @@
 const FINAL = new Set(["committed", "abandoned"]);
 
 const PHASE_VERB = { implement: "implementing", fix: "fixing", review: "reviewing", commit: "committing" };
+const QUIET_WARN_SECONDS = 180;
+
+/** A relative time like `45s`, `4m12s` or `1h05m` (rounded down; negative is `0s`). */
+function duration(s) {
+  const secs = Math.max(0, Number(s) || 0);
+  if (secs < 60) return `${Math.floor(secs)}s`;
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m${String(Math.floor(secs % 60)).padStart(2, "0")}s`;
+  return `${Math.floor(mins / 60)}h${String(mins % 60).padStart(2, "0")}m`;
+}
+
+/** The coarse age used in the `quiet 4m` warning. */
+function quietDuration(s) {
+  const mins = Math.floor(Math.max(0, Number(s) || 0) / 60);
+  return mins >= 60 ? `${Math.floor(mins / 60)}h${String(mins % 60).padStart(2, "0")}m` : `${mins}m`;
+}
+
+function taskTitle(id) {
+  const s = String(id == null ? "" : id);
+  const dash = s.indexOf("-");
+  return dash >= 0 ? s.slice(dash + 1).replace(/-/g, " ") : s;
+}
+
+function compactTokens(n) {
+  const v = Number(n) || 0;
+  return v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v);
+}
+
+function clock(seconds) {
+  const v = Number(seconds);
+  return Number.isFinite(v) && v > 0 ? new Date(v * 1000).toTimeString().slice(0, 8) : "";
+}
+
+function quietOf(w) {
+  const act = w && w.activity;
+  const q = act ? Number(act.quiet) : NaN;
+  return Number.isFinite(q) && q >= QUIET_WARN_SECONDS ? q : null;
+}
+
+/** Detailed tooltip lines for a running job, shared by the Workers and Reviewer views. */
+function activityLines(act, job, queued) {
+  if (!act || !job) return [];
+  const lines = [`task: ${[String(job.task || "").split("-")[0], act.task_title || taskTitle(job.task)]
+    .filter(Boolean).join(" ")}`];
+  lines.push(`phase: ${job.phase} · round ${job.round} of max ${act.max_rounds || 3}`);
+  lines.push(`running for ${duration(act.elapsed)} (since ${clock(act.started)})`);
+  const tokens = act.tokens || {};
+  const steps = act.steps === undefined || act.steps === null ? null : act.steps;
+  // A claimed job whose activity file is missing has no step count (or tokens): do not
+  // invent "steps: ?" for it.
+  if (steps !== null) {
+    lines.push(`steps: ${steps} · tokens: ${compactTokens(tokens.input)} in / ${compactTokens(tokens.output)} out`);
+  } else if (act.tokens) {
+    lines.push(`tokens: ${compactTokens(tokens.input)} in / ${compactTokens(tokens.output)} out`);
+  }
+  if (act.last_action) {
+    const age = act.quiet === undefined || act.quiet === null ? "" : ` (${duration(act.quiet)} ago)`;
+    lines.push(`last: ${act.last_action}${age}`);
+  }
+  if (queued) lines.push(`queued after this: ${queued}`);
+  return lines;
+}
 
 function isFinal(task) {
   return FINAL.has(task.status);
@@ -28,10 +90,30 @@ function short(text, max = 80) {
 
 /** What a task is doing right now, in a few words. */
 function taskSummary(task) {
+  const text = taskSummaryBase(task);
+  if (!task.background) return text;
+  // A live driver is worth showing even between jobs (e.g. while a check runs).
+  const running = task.status === "running" || task.status === "retrying";
+  return `${text} · ${running ? "bg" : "in background"}`;
+}
+
+function taskSummaryBase(task) {
   if (task.status === "running" || task.status === "retrying") {
+    if (task.waiting) {
+      let text = `queued for ${task.waiting.worker || "?"}`;
+      if (task.waiting.behind) text += ` (busy with ${String(task.waiting.behind).split("-")[0]})`;
+      return text;
+    }
     const job = task.job || {};
-    const verb = PHASE_VERB[job.phase] || "working";
-    return `${verb} · ${job.worker || task.worker || "?"}`;
+    let text = PHASE_VERB[job.phase] || "working";
+    if (job.round !== undefined && job.round !== null && task.max_rounds) {
+      text += ` r${job.round}/${task.max_rounds}`;
+    }
+    const parts = [text, job.worker || task.worker || "?"];
+    if (task.activity && task.activity.elapsed !== undefined && task.activity.elapsed !== null) {
+      parts.push(duration(task.activity.elapsed));
+    }
+    return parts.join(" · ");
   }
   if (task.attention === "failed") return "failed: needs you";
   if (task.attention) return `${task.attention}: needs you`;
@@ -135,6 +217,9 @@ function taskItem(task) {
   const lines = [`${task.id}`, `status: ${task.status}`];
   if (task.session) lines.push(`session: ${String(task.session).slice(0, 8)}`);
   if (task.worker) lines.push(`worker: ${task.worker}`);
+  if (task.background && task.background.pid) {
+    lines.push(`running in the background (pid ${task.background.pid})`);
+  }
   if (task.verdict) lines.push(`last review: ${task.verdict}`);
   if (task.next) lines.push(`next: ${task.next.phase} round ${task.next.round} → ${task.next.worker}`);
   else if (task.blocked && !isFinal(task)) lines.push(`waiting: ${task.blocked}`);
@@ -276,30 +361,74 @@ function reviewerItem(data) {
     };
   }
   const review = data.review || {};
-  let description;
+  const act = review.activity && typeof review.activity === "object" ? review.activity : null;
+  const quiet = quietOf(review);
+  const parts = [];
   let icon;
   if (review.state === "running" && review.job) {
-    description = `${PHASE_VERB[review.job.phase] || review.job.phase} ${review.job.task.split("-")[0]} r${review.job.round}`;
-    icon = { id: "sync~spin" };
+    let text = `${PHASE_VERB[review.job.phase] || review.job.phase} ${String(review.job.task || "").split("-")[0]} r${review.job.round}`;
+    if (act && act.max_rounds) text += `/${act.max_rounds}`;
+    if (act && act.elapsed !== undefined && act.elapsed !== null) text += ` · ${duration(act.elapsed)}`;
+    if (act && act.steps !== undefined && act.steps !== null) text += ` · ${act.steps} steps`;
+    parts.push(text);
+    if (act && review.model) parts.push(shortModel(review.model));
+    icon = quiet !== null ? { id: "warning", color: "problemsWarningIcon.foreground" } : { id: "sync~spin" };
   } else if (review.state === "idle") {
-    description = "waiting for a round";
+    parts.push("waiting for a round");
     icon = { id: "circle-filled", color: "testing.iconPassed" };
   } else {
-    description = "stopped";
+    parts.push("stopped");
     icon = { id: "circle-outline" };
   }
-  if (review.thinking) description += ` · ${review.thinking}`;
-  if (review.queued) description += ` · ${review.queued} queued`;
-  const thinking = review.thinking ? `thinking: ${review.thinking}\n` : "thinking: default\n";
-  const backend = review.backend ? `backend: ${review.backend}\n` : "";
+  if (review.thinking) parts.push(review.thinking);
+  if (review.queued) parts.push(`${review.queued} queued`);
+  if (quiet !== null) parts.push(`quiet ${quietDuration(quiet)}`);
+  const lines = [`reviewer: ${review.model || "?"}`];
+  if (review.backend) lines.push(`backend: ${review.backend}`);
+  lines.push(review.thinking ? `thinking: ${review.thinking}` : "thinking: default");
+  lines.push(...activityLines(act, review.job, review.queued));
+  lines.push(review.pid ? `pid ${review.pid}` : "not running");
   return {
     id: "reviewer",
     label: shortModel(review.model),
-    description,
-    tooltip: `reviewer: ${review.model}\n${backend}${thinking}${review.pid ? `pid ${review.pid}` : "not running"}`,
+    description: parts.join(" · "),
+    tooltip: lines.join("\n"),
     icon,
     contextValue: `reviewer.model.${review.state || "stopped"}`,
   };
+}
+
+/** The Reviewer view's second node: how many rounds a task gets before aaagent asks. */
+function reviewRoundsItem(data) {
+  const flow = (data && data.flow) || {};
+  const n = Number.isFinite(flow.max_review_rounds) ? flow.max_review_rounds : 3;
+  return {
+    id: "review-rounds",
+    label: "Review rounds",
+    description: `max ${n} per task`,
+    tooltip: "How many implement/fix rounds a task gets without approval before aaagent stops and asks you.\nClick to change",
+    icon: { id: "history" },
+    contextValue: "reviewRounds",
+  };
+}
+
+/** Quick-pick entries for Change Review Rounds…: 1–10, then typing a number. */
+function reviewRoundsChoices(current) {
+  const now = Number(current);
+  const out = [];
+  for (let i = 1; i <= 10; i++) {
+    out.push({ label: String(i), description: i === now ? "current" : "", value: i });
+  }
+  out.push({ label: "Type a number…", value: null, custom: true });
+  return out;
+}
+
+/** A whole number from 1 to 50 for `aaagent review-rounds`, or null when text is invalid. */
+function parseReviewRounds(text) {
+  const s = String(text == null ? "" : text).trim();
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return n >= 1 && n <= 50 ? n : null;
 }
 
 /** `aaagent model --json` → the quick-pick list of things whose model can be changed. */
@@ -436,31 +565,41 @@ function workersDescription(data) {
 }
 
 function workerItem(w) {
-  let description;
+  const act = w.activity && typeof w.activity === "object" ? w.activity : null;
+  const quiet = quietOf(w);
+  const parts = [];
   let icon;
   if (w.state === "running" && w.job) {
-    description = `${PHASE_VERB[w.job.phase] || w.job.phase} ${w.job.task.split("-")[0]} r${w.job.round}`;
-    icon = { id: "sync~spin" };
+    let text = `${PHASE_VERB[w.job.phase] || w.job.phase} ${String(w.job.task || "").split("-")[0]} r${w.job.round}`;
+    if (act && act.max_rounds) text += `/${act.max_rounds}`;
+    if (act && act.elapsed !== undefined && act.elapsed !== null) text += ` · ${duration(act.elapsed)}`;
+    if (act && act.steps !== undefined && act.steps !== null) text += ` · ${act.steps} steps`;
+    parts.push(text);
+    icon = quiet !== null ? { id: "warning", color: "problemsWarningIcon.foreground" } : { id: "sync~spin" };
   } else if (w.state === "idle") {
-    description = "waiting for a plan";
+    parts.push("waiting for a plan");
     icon = { id: "circle-filled", color: "testing.iconPassed" };
   } else {
-    description = "stopped";
+    parts.push("stopped");
     icon = { id: "circle-outline" };
   }
-  if (description !== "stopped" && w.model) {
-    description += ` · ${shortModel(w.model)}`;
-    if (w.thinking) description += ` · ${w.thinking}`;
+  if (parts[0] !== "stopped" && w.model) {
+    parts.push(shortModel(w.model));
+    if (w.thinking) parts.push(w.thinking);
   }
-  if (w.queued) description += ` · ${w.queued} queued`;
-  if (w.default) description += " · default";
-  else if (w.fallback) description += " · fallback";
-  const thinking = w.thinking ? `thinking: ${w.thinking}\n` : "";
+  if (w.queued) parts.push(`${w.queued} queued`);
+  if (w.default) parts.push("default");
+  else if (w.fallback) parts.push("fallback");
+  if (quiet !== null) parts.push(`quiet ${quietDuration(quiet)}`);
+  const lines = [`${w.name}: ${w.model}`];
+  if (w.thinking) lines.push(`thinking: ${w.thinking}`);
+  lines.push(...activityLines(act, w.job, w.queued));
+  lines.push(w.pid ? `pid ${w.pid}` : "not running");
   return {
     id: `worker:${w.name}`,
     label: w.name,
-    description,
-    tooltip: `${w.name}: ${w.model}\n${thinking}${w.pid ? `pid ${w.pid}` : "not running"}`,
+    description: parts.join(" · "),
+    tooltip: lines.join("\n"),
     icon,
     contextValue: `worker.${w.state}${w.default ? ".default" : ""}`,
   };
@@ -617,7 +756,8 @@ module.exports = {
   isBusy, bracketedPaste, mention, short, isFinal, modelTargets, modelChoices,
   thinkingTargets, thinkingChoices, reviewerChoices, workersDescription, ago, sessionItem,
   sessionChoices, plannerItem, reviewerItem, plannerReviews, addWorkerChoices,
+  reviewRoundsItem, reviewRoundsChoices, parseReviewRounds,
   BRANCH_MODES, gitItem, branchModeChoices,
   IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_FILE_BYTES, sniffImage, attachmentName, fileAttachmentName,
-  isImagePath, localUriPath,
+  isImagePath, localUriPath, duration, QUIET_WARN_SECONDS,
 };

@@ -57,6 +57,8 @@ The reviewer is a role of its own, with its own model, thinking level, queue, da
 
 With a reviewer model, `aaagent dispatch <task>` runs implement → review → fix → review … and returns when the reviewer approved, when the review round limit is reached, or when a job failed. A reviewer that finds the plan itself wrong writes `verdict: plan_problem`: the loop stops, the chat revises `plan.md`, and the next dispatch runs a fix round against the revised plan (it refuses until the plan has changed). The reviewer job cannot change any file but its `review-N.md`. The commit still needs one more `aaagent dispatch` by the planner, which is the final gate: it can overrule the approval by rewriting the review. If the reviewer fails (or writes no valid verdict) it is retried once on the reviewer itself; if that fails too, the round comes back to the chat to review itself.
 
+`aaagent review-rounds N` (1–50, default 3) changes how many implement/fix rounds a task gets before aaagent stops and asks you; `aaagent review-rounds` shows it. Add `--project` to write this project's config only, or press `L` in the dashboard / click **Review rounds** in VSCode's Reviewer view. The limit applies to the next dispatch of every task.
+
 With `[reviewer] parallel = N` (1–8, default 1) the reviewer daemon runs up to N reviews at the same time, so the reviews of several parallel tasks do not wait for each other; its output lines are prefixed with the task number. Workers always run one job at a time.
 
 ### What workers and reviewers are told
@@ -111,6 +113,18 @@ failing check rejects the round at once (aaagent writes `review-N.md` itself wit
 runs as usual and only warns the planner when an approved round's check failed. On empty
 commands (the default) dispatch behaves exactly as before. When several tasks share one working
 tree the check is skipped, because it would see their changes too.
+
+## Background work
+
+`aaagent dispatch <task>` starts a detached driver that runs the loop. The command in your
+chat only follows its output, and workers are detached daemons, so closing VS Code, the
+chat or the `aaagent ui` dashboard does not stop a running job or dispatch: only idle
+workers are stopped when a chat closes. Reopening the chat, `aaagent status` or the VSCode
+sidebar shows the progress; `aaagent wait <task>` follows a running dispatch again, and
+`aaagent logs -f <worker>` follows a worker's output. `aaagent stop` (and **Stop All
+Workers** in VSCode) stops workers, including busy ones; `aaagent kill` is the emergency
+stop that kills everything, including background dispatches. An approved task still waits
+for the planner's go in the next chat before it is committed.
 
 ## Install
 
@@ -170,7 +184,7 @@ aaagent "add a /health endpoint with a test"   # open the chat with a first requ
 aaagent -c         # reopen this project's last chat
 ```
 
-With tmux installed, `aaagent` opens one window: the Opus chat on the left and the dashboard on the right. Click a pane, or press `Ctrl-b o`, to move between them. Without tmux, the workers run in the background; run `aaagent ui` in another terminal for the dashboard. Quitting the chat stops the workers.
+With tmux installed, `aaagent` opens one window: the Opus chat on the left and the dashboard on the right. Click a pane, or press `Ctrl-b o`, to move between them. Without tmux, the workers run in the background; run `aaagent ui` in another terminal for the dashboard. Quitting the chat stops only idle workers; running jobs and dispatches keep going.
 
 ```
 ┌ Opus chat ─────────────────────┬ aaagent · my-project ─────────────────┐
@@ -197,6 +211,8 @@ With tmux installed, `aaagent` opens one window: the Opus chat on the left and t
 └────────────────────────────────┴───────────────────────────────────────┘
 ```
 
+A running worker row shows the task, round (`r1/3`), elapsed time and step count; the `↳` line under it is its last action and how long ago that was. After three minutes without output the row becomes a `quiet` warning. The lower pane's header repeats a running worker's summary, and a task whose job is still queued behind another task on a busy worker reads `queued for worker1 (busy with 051)`.
+
 Dashboard keys:
 
 | key | does |
@@ -208,6 +224,7 @@ Dashboard keys:
 | `m` | change a model: the selected row's (planner, reviewer or worker), or pick which one; type a name if it is not listed |
 | `t` | the same for a thinking level (the reviewer has one only while a model reviews) |
 | `v` | choose who reviews each round: the planner (the chat) or a model (Claude or opencode); type a name if it is not listed |
+| `L` | change how many review rounds a task gets before aaagent asks you (1–50, from 1–10 or typed) |
 | `B` | git branch mode: current branch, new branch, or new branch + pull request (see Branches and pull requests) |
 | `+` | add a worker, after picking its model |
 | `-` | remove the selected worker, after a y/n question |
@@ -253,14 +270,16 @@ Opus runs these itself. They are also useful for you:
 | `aaagent workers add [<model>]` | add the next free worker slot (pick from a list on a terminal) |
 | `aaagent workers remove <name>` | remove a worker (not while it has queued or running jobs) |
 | `aaagent workers default\|fallback <name>` | choose the default implementer and the fallback |
-| `aaagent dispatch <task> [--worker worker2] [--force]` | run the next phase (implement / fix / commit; with a reviewer model the whole implement → review → fix loop) and wait |
-| `aaagent wait <task>` | reattach to a running job |
+| `aaagent workers start [<name>…]` | start worker daemons (all, or just the named ones) |
+| `aaagent dispatch <task> [--worker worker2] [--force]` | run the next phase in a background driver (implement / fix / commit; with a reviewer model the whole implement → review → fix loop) and follow its output; `--foreground` runs it here |
+| `aaagent wait <task>` | follow a running dispatch again; otherwise wait for a running job |
 | `aaagent abandon <task>` | drop a task (its uncommitted changes stay; a worktree task keeps its worktree) |
-| `aaagent stop` | stop this project's workers |
+| `aaagent stop [--idle]` | stop workers (all, or just idle ones with `--idle`) |
 | `aaagent kill [--dry-run]` | kill every aaagent process of this project: the chat, workers, reviewer, running jobs and dispatches; closes aaagent's tmux window (dashboard key `K`) |
 | `aaagent model [<target> [<model>]]` | show, list (`--list`), pick or set the planner, reviewer and worker models |
 | `aaagent thinking [<target> [<level>]]` | show, list (`--list`), pick or set the planner, reviewer and worker thinking levels |
 | `aaagent reviewer [<model\|planner\|worker>] [--thinking LEVEL]` | show or set who reviews each round: a model with its own job, or planner (the chat); a worker name copies its model |
+| `aaagent review-rounds [N] [--project] [--json]` | show or set how many implement/fix rounds a task gets before aaagent stops and asks you (1–50) |
 | `aaagent branch-mode [current\|branch\|pr\|pr-auto\|none] [--json]` | show or set where tasks commit: the current branch, a new branch per chat session, that plus a pull request, that without asking and with a chat restart, or no git at all |
 | `aaagent pr` | finish the open branch: push it, open its pull request and switch back to the base branch (or retry the last failed one) |
 | `aaagent branch-done` | finish the open branch without pushing and switch back to the base branch |
@@ -352,7 +371,7 @@ These are permission rules, not a sandbox. Workers run as your user, so treat th
 
 ## Configuration
 
-Put overrides in `~/.config/aaagent/config.toml`, or in `<project>/.aaagent/config.toml` for one project. All options and their defaults are in [config.default.toml](config.default.toml). `aaagent model` and `aaagent thinking` edit these files for you: `aaagent model planner sonnet`, `aaagent thinking planner xhigh`, and `--project` for the project config.
+Put overrides in `~/.config/aaagent/config.toml`, or in `<project>/.aaagent/config.toml` for one project. All options and their defaults are in [config.default.toml](config.default.toml). `aaagent model`, `aaagent thinking` and `aaagent review-rounds` edit these files for you: `aaagent model planner sonnet`, `aaagent thinking planner xhigh`, `aaagent review-rounds 5`, and `--project` for the project config.
 
 ```toml
 [orchestrator]
@@ -375,7 +394,7 @@ parallel = 1                      # reviews at the same time (1–8); raise it f
 [flow]
 default_worker = "worker1"
 fallback_worker = "worker2"
-max_review_rounds = 3
+max_review_rounds = 3                # 1–50; change with `aaagent review-rounds N`
 fallback_after_failed_reviews = 2
 job_timeout_minutes = 30
 

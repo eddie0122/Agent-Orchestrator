@@ -930,6 +930,7 @@ def _finalize(project: Path, task: Task, cfg: Config, job: dict, result: dict) -
 
 
 def status_line(task: Task, cfg: Config) -> str:
+    from . import driver           # imported here to keep the import graph simple
     state = task.load()
     status = state.get("status", "?")
     try:
@@ -937,7 +938,11 @@ def status_line(task: Task, cfg: Config) -> str:
         nxt = f"next: {step.phase} r{step.round} → {step.worker}"
     except FlowError as exc:
         nxt = f"next: {exc}"
-    return f"{task.id:<28} {status:<16} worker={state.get('worker') or '-':<9} {nxt}"
+    line = f"{task.id:<28} {status:<16} worker={state.get('worker') or '-':<9} {nxt}"
+    record = driver.running(task)
+    if record:
+        line += f" · running in the background (pid {record['pid']})"
+    return line
 
 
 def print_status_line(task: Task, cfg: Config) -> None:
