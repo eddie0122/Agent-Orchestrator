@@ -2,6 +2,60 @@
 
 Chat with Claude Opus in your terminal. Opus plans; a reviewer checks each round (Opus itself by default, or a separate model you can set); cheaper opencode workers implement and fix, and aaagent commits approved tasks itself.
 
+## Contents
+
+- [Why aaagent](#why-aaagent)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Quick start in VS Code](#quick-start-in-vs-code)
+- [Quick start in the terminal (TUI / CLI)](#quick-start-in-the-terminal-tui--cli)
+- [Everyday tips](#everyday-tips)
+- [Architecture](#architecture)
+- [Reference](#reference)
+- [Development](#development)
+
+## Why aaagent
+
+Most AI coding tools run one model for everything. aaagent splits the work by price: an expensive model thinks, cheap models type, and code — not prompts — enforces the rules.
+
+### Lower cost
+
+- **The expensive model only plans and reviews.** Claude Opus reads the code and writes a short plan; the token-heavy part — editing files, running tests, fixing failures — runs on cheap OpenCode Go models (DeepSeek, GLM, Kimi …). Most of the tokens go to the cheapest model.
+- **Flat subscriptions, not per-token API bills.** The planner uses your Claude subscription through Claude Code, the workers your OpenCode Go subscription. No API keys, no surprise invoice.
+- **Pick the price of every role.** Planner, reviewer and each worker slot have their own model and thinking level (`aaagent model`, `aaagent thinking`). Use a cheap model as reviewer, or let the planner review in the chat (the default, no extra job).
+- **No tokens spent on chores.** aaagent commits approved tasks itself from the report's commit message (no commit job); an optional deterministic check (`[check]`) runs the tests after each round, and with `on_fail = "fix"` a failing round goes straight back to the worker without paying for a review.
+- **Fewer repeated mistakes.** `.aaagent/lessons.md` collects what reviewers caught and is sent with every job, so the same bug is not paid for twice.
+- **Bounded spending per task.** A task gets at most `max_review_rounds` (default 3) rounds before aaagent stops and asks you.
+
+### Better throughput
+
+- **Parallel workers.** Any number of worker slots (`aaagent workers add`); tasks that declare disjoint `files:` run at the same time, each on a free worker.
+- **Isolated worktrees.** With `[parallel] isolation = "worktree"` every task works in its own git worktree, so parallel tasks never see each other's half-written code, and commits are applied to the branch one at a time.
+- **Parallel reviews.** `[reviewer] parallel = N` (up to 8) reviews several tasks at once.
+- **Runs in the background.** Dispatches and workers are detached daemons: close VS Code, the chat or the SSH session and the work keeps going; reopen and follow it again.
+- **Self-healing loop.** A failed job is retried on the fallback worker, a task that keeps failing review moves to the fallback worker, and a wrong plan (`plan_problem`) comes back to the planner instead of being worked around.
+
+### Better quality and safety
+
+- **Independent review.** The reviewer does not trust the worker's report: it re-runs the validation and the full test suite and checks every "Done when" item.
+- **Integration check before a pull request** (`[integration] command`).
+- **Rules enforced by code, not prompts.** The planner cannot edit project files, workers cannot commit or push, nothing is pushed until you say yes, and an optional OS sandbox (bubblewrap) confines worker and reviewer jobs.
+- **Works the way you do.** VS Code sidebar or terminal dashboard, branch-per-session and pull requests, or No Git mode for folders that must not be a repository.
+
+### Compared with a single-agent tool
+
+| | single agent on one model | aaagent |
+|---|---|---|
+| who writes the code | the same expensive model | cheap worker models |
+| billing | per token or one plan's limit | two flat subscriptions, split by role |
+| review | the agent checks itself | a separate reviewer re-runs the tests |
+| parallel work | one conversation at a time | several tasks on several workers, isolated worktrees |
+| closing the editor | stops the work | work continues in the background |
+| guard rails | prompt instructions | hooks, permission rules, optional OS sandbox |
+
+## How it works
+
 ```
 you ──chat──► Opus (Claude Code, Pro subscription): the planner
                  │ 1. investigates, writes  .aaagent/tasks/001-x/plan.md
@@ -18,6 +72,301 @@ The loop runs in a detached background driver; `aaagent dispatch` in the chat on
 
 The planner is Claude Opus by default and can run on an opencode model instead (see [opencode as the planner](#opencode-as-the-planner)).
 
+## Requirements
+
+- Linux with bash (tmux is installed with apt when available)
+- Python 3.11+
+- git and curl
+- a Claude subscription for the planner (Claude Code login) and an OpenCode Go subscription for the workers (opencode login)
+- optional: VS Code (local or Remote-SSH)
+- optional: `gh` (GitHub CLI, logged in) for pull requests
+- optional: `bubblewrap` + `socat` for the sandbox
+
+## Install
+
+```bash
+# Option A: git clone
+git clone https://github.com/eddie0122/Agent-Orchestrator.git
+cd Agent-Orchestrator
+./install.sh
+
+# Option B: curl (no git history; download the source, then run the installer)
+curl -fsSL https://github.com/eddie0122/Agent-Orchestrator/archive/refs/heads/main.tar.gz | tar xz
+cd Agent-Orchestrator-main
+./install.sh
+```
+
+Open a new terminal (or `source ~/.bashrc`) and check with `aaagent doctor`.
+
+- **Keep the folder.** The installed `aaagent` command and agents are links into it — move or delete it and they break; re-run `./install.sh` after moving.
+- **Run `install.sh` from the folder** (`./install.sh`). `curl … | bash` of the script alone does not work, because it locates itself and links the checkout's files into `~/.local/bin` and `~/.config/opencode/agents/`.
+
+The installer asks you to log in to OpenCode Go and Claude when needed.
+
+The installer is safe to re-run. Run `./install.sh --no-tmux` to skip installing tmux, or `./install.sh --no-vscode` to skip the VSCode extension. It:
+
+- checks python 3.11+ and git
+- installs opencode and the Claude Code CLI if they are missing, and asks you to log in if needed
+- installs tmux with apt, which asks for your sudo password (skip with `--no-tmux`; workers then run in the background)
+- registers the `aaagent-worker`, `aaagent-committer` and `aaagent-reviewer` agents in `~/.config/opencode/agents/`
+- links `aaagent` into `~/.local/bin`
+- builds and installs the VSCode extension (skip it with `--no-vscode`)
+- runs `aaagent doctor`
+
+It also cleans up an install from before the rename (the `aa` command, `aa-*` agents, `~/.config/auto-agent/`).
+
+`./uninstall.sh` removes the links and the VSCode extension. It leaves your config and logins alone.
+
+### Update
+
+Pull the latest code and re-run the installer (it rebuilds and reinstalls the VS Code extension):
+
+```bash
+cd Agent-Orchestrator
+git pull
+./install.sh
+```
+
+## Quick start in VS Code
+
+1. Install (above). In VS Code run **Developer: Reload Window** once (command palette, Ctrl+Shift+P / ⌘⇧P). Works on a local machine and over Remote-SSH.
+2. Open your project folder (**File → Open Folder…**). A git repository is best; in any other folder aaagent offers `git init` or No Git mode.
+3. Click the **aaagent** icon in the activity bar (the left edge). The sidebar shows Planner, Reviewer, Workers, Sessions and Tasks.
+4. Click **New Session**. The planner chat opens in an editor tab and the workers start.
+5. Type what you want in plain words, e.g. `add a /health endpoint with a test`, and press Enter.
+6. Watch it work: the planner writes a plan, a worker implements it, it is reviewed and fixed, then committed. **Tasks** shows each stage; expand a task to read `plan.md`, reports and reviews, or click **Changes** for the diff. A notification tells you when a task is committed or needs a decision.
+7. Answer the planner when it asks something (for example whether to open a pull request).
+8. To attach a screenshot, use **Attach Image…** in the Sessions view (paste with Ctrl+V/⌘V, or Shift-drop a file).
+
+Tip: you can close VS Code at any time — running work continues; reopen and the sidebar shows where it is.
+
+### The sidebar
+
+**New Session** closes the open chat and starts a fresh one; **Restore Previous Session…** reopens an earlier one, and **Open Chat** is in the Sessions view's `…` menu. The Opus chat opens as an editor tab (or in the panel when `aaagent.chatLocation` is `panel`). Workers are started as background daemons with `aaagent workers start`; each worker (and the reviewer, when a model reviews) gets a terminal that only follows that job's log — closing the terminal or VS Code stops nothing.
+
+The sidebar follows along:
+
+- **Planner**: the chat's Claude model and thinking level. Click the model to change it.
+- **Reviewer**: who reviews each round — the planner (the chat) itself, or any Claude/opencode model. Click **Change Reviewer…** to switch, and while a model reviews, its thinking level, output terminal and **Stop Reviewer** are here too. The **Review rounds** node reads `max N per task`; click it to change N.
+- **Workers**: who is running what. A running worker shows its task, round (`r1/3`), elapsed time and step count; its tooltip has the last action, tokens and queue. After three minutes without output it gets a warning icon and `quiet Nm`. Add a worker with **+** (**Add Worker…**), and right-click a worker to change its model or thinking level, use it as the default, or remove it. Inline buttons show a worker's output or stop it.
+- **Sessions**: each Opus chat session, newest first, with the tasks it created. Expand one to see its tasks; the ↻ button on a session reopens it, and right-click → **Delete Session…** (or the trash button) deletes a session that is not the open chat. **New Session**, **Restore Previous Session…**, **Ask Opus…** and **Attach Image…** are in its title bar.
+- **Tasks**: all tasks, newest first, with the current stage (planning, implementing, in review, committed…). A task whose driver is running shows `in background` (or `· bg` while a job runs), and one queued behind a busy worker reads `queued for worker1 (busy with 051)`. Expand a task to open its `plan.md`, `report-N.md` and `review-N.md`, or **Changes** for the diff.
+- The **status bar** shows what is happening now. A notification appears when a task is committed or needs your decision.
+
+### Other commands and settings
+
+Other handy commands:
+
+- **Select Model…**/**Select Thinking Level…** (Workers view `…` menu, or the command palette): change the planner's, the reviewer's or a worker's model or thinking level, from a list or typed, for all projects or just this one. Each job's own view has a direct button for it (**Change Planner Model…**, **Change Reviewer Thinking Level…**, or right-click a worker → **Change Model…**/**Change Thinking Level…**).
+- **Change Reviewer…** (Reviewer view title): choose who reviews each round: the planner (the chat) or any Claude/opencode model, from a list or typed, for all projects or just this one.
+- **Change Review Rounds…** (Reviewer view title, or click **Review rounds**): set how many implement/fix rounds a task gets before aaagent stops and asks you (1–50, default 3).
+- **Start Workers** (Workers view title): start the worker daemons; this also opens a log terminal for each one.
+- **Add Worker…** (Workers view title): pick or type a model for a new worker; it starts the daemon and opens its log terminal at once.
+- **Remove Worker…** and **Use as Default Worker** (right-click a worker): remove a worker (after a confirmation; its config and terminal go, its tasks keep their history) or make it the default implementer.
+- **Send Selection to Chat** (editor right-click): adds an `@file#L10-20` reference to the chat input.
+- **Attach Image…** (Sessions view title): paste a screenshot (Ctrl+V / ⌘V), hold **Shift** and drop image files, or click **Choose files…**. The image is saved to `.aaagent/attachments/` and its `@`-mention is typed into the chat input, ready for you to add text and press Enter. This works over Remote-SSH too: the files are read on your machine and sent to the server. Dropping a file on the chat terminal (hold Shift) also works over Remote-SSH, Windows PCs included: the path from your computer is detected and aaagent copies the file to the server. Any file type up to 5 MB; images are validated as PNG, JPEG, GIF or WebP.
+- **Attach to aaagent Chat** (Explorer or editor tab right-click on an image): types that image's `@`-mention into the chat input.
+- **Show Task Changes**, **Abandon Task…**, **Stop All Workers**, **Check Installation**, **Open Configuration**.
+
+Settings: `aaagent.chatLocation` (`editor` or `panel`), `aaagent.notifications` (`all`, `important`, `off`), `aaagent.finishedTasksShown`, `aaagent.path`.
+
+## Quick start in the terminal (TUI / CLI)
+
+```bash
+cd ~/my-project          # your project (a git repository is best)
+aaagent                  # open the chat (+ the dashboard when tmux is installed)
+aaagent "add a /health endpoint with a test"   # or open it with a first request
+aaagent -c               # later: reopen this project's last chat
+```
+
+1. `cd` into the project and run `aaagent`.
+2. With tmux you get one window: chat left, dashboard right (click a pane or `Ctrl-b o` to switch; without tmux run `aaagent ui` in a second terminal).
+3. Type your request in the chat and press Enter.
+4. Watch the dashboard: use `↑`/`↓` to move, `enter` to open a task's plan/report/review, `d` for its diff, `?` for all keys, `q` to close a view.
+5. Answer the planner's questions in the chat.
+6. Quit the chat when done — only idle workers stop, running work continues (`aaagent status` shows it, `aaagent wait <task>` follows it).
+
+With tmux installed, `aaagent` opens one window: the Opus chat on the left and the dashboard on the right. Click a pane, or press `Ctrl-b o`, to move between them. Workers run as background daemons either way; without tmux, run `aaagent ui` in another terminal for the dashboard. Quitting the chat runs `aaagent stop --idle`, so only idle workers stop; running jobs and dispatches keep going.
+
+```
+┌ Opus chat ──────────────┬ aaagent · my-project ────────────────────────┐
+│                         │ PLANNER                                      │
+│ > add a /health endpoint│  planner                         opus · high │
+│                         │ REVIEWER                                     │
+│                         │  reviewer                 planner (the chat) │
+│                         │  review rounds                max 3 per task │
+│                         │ WORKERS                                      │
+│                         │  worker1              implementing 003 r2/3… │
+│                         │    ↳ edit app.py                      5s ago │
+│                         │  worker2              waiting for a plan · … │
+│                         │  sandbox                                 off │
+│                         │  + add worker                                │
+│                         │ SESSIONS                                     │
+│                         │  ▾ add a /health endpoint     open · 2 tasks │
+│                         │    003 add health     fixing r2/3 · worker1… │
+│                         │    002 fix login           committed a1b2c3d │
+│                         │ TASKS                                        │
+│                         │  ▾ 003 add health     fixing r2/3 · worker1… │
+│                         │    plan.md                                   │
+│                         │    report-1.md                          done │
+│                         │    review-1.md             changes requested │
+│                         │  ▸ 002 fix login           committed a1b2c3d │
+│                         │ ── worker1 output (following) · implementing…│
+│                         │     edit  app.py                             │
+└─────────────────────────┴──────────────────────────────────────────────┘
+```
+
+A running worker row shows the task, round (`r1/3`), elapsed time and step count; the `↳` line under it is its last action and how long ago that was. After three minutes without output the row becomes a `quiet` warning. The lower pane's header repeats a running worker's summary, and a task whose job is still queued behind another task on a busy worker reads `queued for worker1 (busy with 051)`.
+
+### Dashboard keys
+
+| key | does |
+|---|---|
+| `↑` `↓` / `j` `k` | move |
+| `enter` | task: show or hide its plan, reports and reviews · session: show its tasks · a session's task: jump to it in TASKS · file: read it · worker: show its output · reviewer: show its output (or, while the planner reviews, choose its model) · review rounds: change the limit · sandbox: turn it on or off · `+ add worker`: add one |
+| `d` | the selected task's diff (also from a session's task) |
+| `l` | choose whose output the bottom pane shows (a worker's or the reviewer's; default: whoever is working) |
+| `m` | change a model: the selected row's (planner, reviewer or worker), or pick which one; type a name if it is not listed |
+| `t` | the same for a thinking level (the reviewer has one only while a model reviews) |
+| `v` | choose who reviews each round: the planner (the chat) or a model (Claude or opencode); type a name if it is not listed |
+| `L` | change how many review rounds a task gets before aaagent asks you (1–50, from 1–10 or typed) |
+| `S` | turn the OS sandbox for worker and reviewer jobs on or off (it needs bubblewrap) |
+| `B` | git branch mode: current branch, new branch, or new branch + pull request (see Branches and pull requests) |
+| `+` | add a worker, after picking its model |
+| `-` | remove the selected worker, after a y/n question |
+| `a` | abandon the selected task, after a y/n question |
+| `o` | open the selected session in the chat pane, after a y/n question (shown for a session row in aaagent's tmux layout) |
+| `x` | delete the selected session and its conversation, after a y/n question |
+| `N` | start a new session (closes this chat; shown in aaagent's tmux layout) |
+| `R` | restore an earlier session, picked from a list (shown in aaagent's tmux layout) |
+| `K` | kill every aaagent process of this project: chat, workers, reviewer and running jobs, after a y/n question |
+| `?` | all keys · `q` closes a view, or quits the dashboard |
+
+**SESSIONS** lists the chat sessions newest first, the open one marked `open`, with the tasks each one created. `enter` on a session shows those tasks; `enter` on one of them jumps to it in TASKS, so its plan, reports, reviews and diff are there too. `N` starts a new session, `R` picks an earlier one from a list, and `o` reopens the one that is selected.
+
+The dashboard beeps and says so in its bottom line when a task is committed or needs you.
+
+`K` (or `aaagent kill` in any terminal) is the emergency stop: it kills the chat, the workers, the reviewer, their running jobs and background dispatches, and closes aaagent's tmux window. Queued jobs and task statuses stay as they are, so `aaagent dispatch` can pick them up again later; `aaagent kill --dry-run` only lists what it would kill.
+
+## Everyday tips
+
+- Talk normally: questions get a direct answer, change requests go through the pipeline as tasks.
+- You can steer at any point ("use worker2 for this", "stop after the plan", "split it into two tasks").
+- `aaagent -c` reopens the last chat.
+- Closing the editor or chat does not stop running work: `aaagent status` shows progress and `aaagent wait <task>` follows it.
+- Emergency stop: `aaagent kill` in any terminal, or `K` in the dashboard.
+- Task numbers can be short: `aaagent diff 3` means `003-…`.
+
+## Architecture
+
+```
+ you ── VS Code sidebar / terminal dashboard (aaagent ui)
+  │
+  ▼ chat
+ Planner (Claude Code: Opus, or an opencode model)        may edit only .aaagent/
+  │ writes .aaagent/tasks/<n>/plan.md, runs `aaagent dispatch <n>`
+  ▼
+ Dispatch driver (detached background process)
+  │ queues jobs in .aaagent/queue/<worker>/ and follows them
+  ├──► Worker daemons worker1…N (opencode or headless Claude Code)
+  │       implement / fix in the task's worktree → report-N.md
+  ├──► Check command (optional, deterministic tests)  → check-N.md
+  ├──► Reviewer daemon (a model, or the planner itself) → review-N.md
+  ▼
+ Commit (aaagent itself) → session branch → `aaagent pr` → pull request
+```
+
+| component | what it is | where |
+|---|---|---|
+| planner chat | the Claude Code (or opencode) chat and its guard hooks | `lib/aaagent/session.py`, `prompts/orchestrator*.md`, `claude/hooks/` |
+| `aaagent` CLI | the commands you type | `bin/aaagent`, `lib/aaagent/cli.py` |
+| dispatch driver | runs and follows the task loop in the background | `lib/aaagent/driver.py`, `dispatch.py`, `tasks.py` |
+| worker and reviewer daemons | the jobs and the file queue | `lib/aaagent/worker.py`, `backends.py`, agents in `opencode/agents/` |
+| git layer | worktrees, session branches, pull requests, the No Git shadow repo | `worktrees.py`, `branching.py`, `gitutil.py` |
+| dashboard | the terminal dashboard | `tui.py`, `status.py` |
+| VS Code extension | the sidebar, commands and notifications | `vscode/` |
+| config | defaults, user config and per-project overrides | `config.default.toml`, `~/.config/aaagent/config.toml`, `<project>/.aaagent/config.toml` |
+
+Everything is Python standard library plus the opencode and claude CLIs; all state is plain files under `.aaagent/`.
+
+### The task loop
+
+1. **Plan** — the planner reads the code and writes `.aaagent/tasks/<n>/plan.md`.
+2. **Dispatch** — `aaagent dispatch <n>` starts the detached driver.
+3. **Implement** — a worker implements the plan and writes `report-1.md`.
+4. **Optional check** — a deterministic `[check]` command runs the tests after each round.
+5. **Review** — the reviewer re-runs the validation and the full test suite and writes `review-1.md`.
+6. **Fix** — a rejected round goes back to the worker; this repeats until approval or `max_review_rounds`.
+7. **Commit** — aaagent commits the approved task with the report's `## Commit message`.
+8. **Branch / PR** — with a session branch, `aaagent pr` pushes it and opens a pull request.
+
+### Files in a project
+
+```
+.aaagent/                       (listed in .git/info/exclude, never committed)
+  config.toml       this project's config overrides
+  lessons.md        project lessons, appended to implement, fix and review prompts
+  tasks/003-add-shout-function/
+    plan.md  report-1.md  review-1.md  state.json
+    check-N.md  driver.json  driver.lock
+    logs/    raw worker transcripts (jsonl), driver.log and job results
+  queue/<worker>/   pending and running jobs
+  results/          finished job results
+  workers/          worker pids and logs
+    activity/       live activity (last action, steps, tokens) of running jobs
+  worktrees/        per-task git worktrees ([parallel] isolation = "worktree")
+  attachments/      images from `aaagent attach`
+  fetch/            image copy requests between the chat and VSCode
+  shadow.git/       aaagent's own git history in No Git mode
+  active-tasks.json which tasks are running in this working tree now
+  active-tasks.lock serializes task starts in this working tree
+  batch.json        the open session branch and the tasks that share it
+  batches/          every finished branch, with its commits and pull request
+  chat.json         the last chat's session id, for `aaagent -c`
+  sessions.json     the chat sessions and the tasks each one created
+  opencode-chat/    an opencode planner's `opencode.json` and orchestrator agent file
+  new-chat-pending.json  a pr-auto pull request is open; the chat restarts
+  chat-pane         the tmux pane of the chat, for `aaagent attach`
+  run-orchestrator.sh    the tmux chat pane's script (claude, then stop --idle)
+```
+
+### Source layout
+
+| path | role |
+|---|---|
+| `lib/aaagent/cli.py` | commands |
+| `lib/aaagent/config.py` | config loading: defaults, user config, project config |
+| `lib/aaagent/models.py` | model, reviewer, worker add/remove and review-round changes (`aaagent model`, `reviewer`, `workers`, `review-rounds`, `thinking`) |
+| `lib/aaagent/attach.py` | `aaagent attach`: copy images and mention them in the chat |
+| `lib/aaagent/session.py` | launches Claude or opencode and the workers (tmux or background), chat restore |
+| `lib/aaagent/chat_idle.py` | the detached watcher that restarts an opencode chat after `aaagent pr` (pr-auto) |
+| `lib/aaagent/sessions.py` | the chat sessions: history, and which session created each task |
+| `lib/aaagent/tui.py` | the terminal dashboard (`aaagent ui`) |
+| `lib/aaagent/status.py` | status data and the dashboard's view logic |
+| `lib/aaagent/worker.py` | worker daemon and file queue |
+| `lib/aaagent/killer.py` | `aaagent kill`: finds and kills the project's aaagent processes |
+| `lib/aaagent/backends.py` | worker backends: opencode and headless Claude Code |
+| `lib/aaagent/dispatch.py` | queues phases, waits, falls back, checks results |
+| `lib/aaagent/driver.py` | the background dispatch driver: start, follow and finish a detached run |
+| `lib/aaagent/tasks.py` | task files and the rules for the next phase |
+| `lib/aaagent/worktrees.py` | per-task git worktrees: create, sync files, merge, remove |
+| `lib/aaagent/branching.py` | session branches, pull requests, integration check |
+| `lib/aaagent/gitutil.py` | git helpers, No Git shadow repository |
+| `vscode/extension.js` | VSCode extension: commands, refresh, notifications |
+| `vscode/src/` | tree views, terminals, diff view, and the pure UI logic (`model.js`) |
+| `prompts/` | `orchestrator.md` with its conditional additions (`orchestrator-worker-review.md`, `orchestrator-no-git.md`, `orchestrator-worktree.md`, `orchestrator-opencode.md`) and the four worker prompts (`worker-implement.md`, `worker-fix.md`, `worker-review.md`, `worker-commit.md`) |
+| `opencode/agents/` | worker agent definitions and permissions |
+| `claude/hooks/guard_edit.py` | blocks Opus edits outside `.aaagent/` |
+| `claude/hooks/guard_worker.py` | keeps Claude workers away from secrets and the planner's files |
+| `claude/hooks/record_session.py` | records the chat's session id for `aaagent -c` |
+| `claude/hooks/local_images.py` | copies images from the user's computer that a prompt mentions (VSCode; also behind `aaagent fetch-local`) |
+| `claude/hooks/chat_stop.py` | Stop hook: replaces the chat after `aaagent pr` in pr-auto mode |
+| `claude/hooks/chat_restart.py` | restarts the tmux chat, run detached by chat_stop |
+
+## Reference
+
+### Workers
+
 Workers (OpenCode Go subscription) are generic slots: `worker1`, `worker2`, `worker3`, … — any number of them, each running any model. You add and remove them with `aaagent workers add|remove`. The starting set:
 
 | worker | model | role |
@@ -25,7 +374,7 @@ Workers (OpenCode Go subscription) are generic slots: `worker1`, `worker2`, `wor
 | worker1 | `opencode-go/deepseek-v4.1-flash` | default implementer |
 | worker2 | `opencode-go/glm-5.3-flash` | takes over when worker1 fails or keeps failing review; can be chosen per task |
 
-### Adding and removing workers
+#### Adding and removing workers
 
 `aaagent workers` lists every worker with its model and role. `aaagent workers add <model>` adds the next free slot (`worker3`, …) with that model, `aaagent workers remove <name>` removes one (not while it has a queued or running job), and `aaagent workers default <name>` / `aaagent workers fallback <name>` choose who implements by default and who takes over on failure — add `--project` to keep the change in this project's config. On a terminal, `workers add` without a model shows a pick list. The two default workers above are only a starting set: once your config defines any worker of its own, they are replaced by it, and `workers add` writes them out first so they cannot vanish by accident. Configs that still name workers `deepseek`/`glm` are renamed to `worker1`/`worker2` automatically.
 
@@ -115,128 +464,6 @@ failing check rejects the round at once (aaagent writes `review-N.md` itself wit
 runs as usual and only warns the planner when an approved round's check failed. On empty
 commands (the default) dispatch behaves exactly as before. When several tasks share one working
 tree the check is skipped, because it would see their changes too.
-
-## Install
-
-```bash
-cd aaagent           # the aaagent checkout (or clone <this repository> first)
-./install.sh
-```
-
-The installer is safe to re-run. Run `./install.sh --no-tmux` to skip installing tmux, or `./install.sh --no-vscode` to skip the VSCode extension. It:
-
-- checks python 3.11+ and git
-- installs opencode and the Claude Code CLI if they are missing, and asks you to log in if needed
-- installs tmux with apt, which asks for your sudo password (skip with `--no-tmux`; workers then run in the background)
-- registers the `aaagent-worker`, `aaagent-committer` and `aaagent-reviewer` agents in `~/.config/opencode/agents/`
-- links `aaagent` into `~/.local/bin`
-- builds and installs the VSCode extension (skip it with `--no-vscode`)
-- runs `aaagent doctor`
-
-It also cleans up an install from before the rename (the `aa` command, `aa-*` agents, `~/.config/auto-agent/`).
-
-`./uninstall.sh` removes the links and the VSCode extension. It leaves your config and logins alone.
-
-## Use in VSCode
-
-After installing, run **Developer: Reload Window** once. Then:
-
-1. Open a project folder (a git repository, or any folder in No Git mode) and click the **aaagent** icon in the activity bar.
-2. Click **New Session** (or run `aaagent: Ask Opus…` from the command palette and type the request). **New Session** closes the open chat and starts a fresh one; **Restore Previous Session…** reopens an earlier one, and **Open Chat** is in the Sessions view's `…` menu.
-   The Opus chat opens as an editor tab (or in the panel when `aaagent.chatLocation` is `panel`). Workers are started as background daemons with `aaagent workers start`; each worker (and the reviewer, when a model reviews) gets a terminal that only follows that job's log — closing the terminal or VS Code stops nothing.
-3. Talk to Opus. The sidebar follows along:
-   - **Planner**: the chat's Claude model and thinking level. Click the model to change it.
-   - **Reviewer**: who reviews each round — the planner (the chat) itself, or any Claude/opencode model. Click **Change Reviewer…** to switch, and while a model reviews, its thinking level, output terminal and **Stop Reviewer** are here too. The **Review rounds** node reads `max N per task`; click it to change N.
-   - **Workers**: who is running what. A running worker shows its task, round (`r1/3`), elapsed time and step count; its tooltip has the last action, tokens and queue. After three minutes without output it gets a warning icon and `quiet Nm`. Add a worker with **+** (**Add Worker…**), and right-click a worker to change its model or thinking level, use it as the default, or remove it. Inline buttons show a worker's output or stop it.
-   - **Sessions**: each Opus chat session, newest first, with the tasks it created. Expand one to see its tasks; the ↻ button on a session reopens it, and right-click → **Delete Session…** (or the trash button) deletes a session that is not the open chat. **New Session**, **Restore Previous Session…**, **Ask Opus…** and **Attach Image…** are in its title bar.
-   - **Tasks**: all tasks, newest first, with the current stage (planning, implementing, in review, committed…). A task whose driver is running shows `in background` (or `· bg` while a job runs), and one queued behind a busy worker reads `queued for worker1 (busy with 051)`. Expand a task to open its `plan.md`, `report-N.md` and `review-N.md`, or **Changes** for the diff.
-   - The **status bar** shows what is happening now. A notification appears when a task is committed or needs your decision.
-
-Other handy commands:
-
-- **Select Model…**/**Select Thinking Level…** (Workers view `…` menu, or the command palette): change the planner's, the reviewer's or a worker's model or thinking level, from a list or typed, for all projects or just this one. Each job's own view has a direct button for it (**Change Planner Model…**, **Change Reviewer Thinking Level…**, or right-click a worker → **Change Model…**/**Change Thinking Level…**).
-- **Change Reviewer…** (Reviewer view title): choose who reviews each round: the planner (the chat) or any Claude/opencode model, from a list or typed, for all projects or just this one.
-- **Change Review Rounds…** (Reviewer view title, or click **Review rounds**): set how many implement/fix rounds a task gets before aaagent stops and asks you (1–50, default 3).
-- **Start Workers** (Workers view title): start the worker daemons; this also opens a log terminal for each one.
-- **Add Worker…** (Workers view title): pick or type a model for a new worker; it starts the daemon and opens its log terminal at once.
-- **Remove Worker…** and **Use as Default Worker** (right-click a worker): remove a worker (after a confirmation; its config and terminal go, its tasks keep their history) or make it the default implementer.
-- **Send Selection to Chat** (editor right-click): adds an `@file#L10-20` reference to the chat input.
-- **Attach Image…** (Sessions view title): paste a screenshot (Ctrl+V / ⌘V), hold **Shift** and drop image files, or click **Choose files…**. The image is saved to `.aaagent/attachments/` and its `@`-mention is typed into the chat input, ready for you to add text and press Enter. This works over Remote-SSH too: the files are read on your machine and sent to the server. Dropping a file on the chat terminal (hold Shift) also works over Remote-SSH, Windows PCs included: the path from your computer is detected and aaagent copies the file to the server. Any file type up to 5 MB; images are validated as PNG, JPEG, GIF or WebP.
-- **Attach to aaagent Chat** (Explorer or editor tab right-click on an image): types that image's `@`-mention into the chat input.
-- **Show Task Changes**, **Abandon Task…**, **Stop All Workers**, **Check Installation**, **Open Configuration**.
-
-Settings: `aaagent.chatLocation` (`editor` or `panel`), `aaagent.notifications` (`all`, `important`, `off`), `aaagent.finishedTasksShown`, `aaagent.path`.
-
-## Use in a terminal
-
-```bash
-cd ~/my-project    # any git repository (aaagent offers `git init` or No Git if it isn't one)
-aaagent            # open the chat
-aaagent "add a /health endpoint with a test"   # open the chat with a first request
-aaagent -c         # reopen this project's last chat
-```
-
-With tmux installed, `aaagent` opens one window: the Opus chat on the left and the dashboard on the right. Click a pane, or press `Ctrl-b o`, to move between them. Workers run as background daemons either way; without tmux, run `aaagent ui` in another terminal for the dashboard. Quitting the chat runs `aaagent stop --idle`, so only idle workers stop; running jobs and dispatches keep going.
-
-```
-┌ Opus chat ──────────────┬ aaagent · my-project ────────────────────────┐
-│                         │ PLANNER                                      │
-│ > add a /health endpoint│  planner                         opus · high │
-│                         │ REVIEWER                                     │
-│                         │  reviewer                 planner (the chat) │
-│                         │  review rounds                max 3 per task │
-│                         │ WORKERS                                      │
-│                         │  worker1              implementing 003 r2/3… │
-│                         │    ↳ edit app.py                      5s ago │
-│                         │  worker2              waiting for a plan · … │
-│                         │  sandbox                                 off │
-│                         │  + add worker                                │
-│                         │ SESSIONS                                     │
-│                         │  ▾ add a /health endpoint     open · 2 tasks │
-│                         │    003 add health     fixing r2/3 · worker1… │
-│                         │    002 fix login           committed a1b2c3d │
-│                         │ TASKS                                        │
-│                         │  ▾ 003 add health     fixing r2/3 · worker1… │
-│                         │    plan.md                                   │
-│                         │    report-1.md                          done │
-│                         │    review-1.md             changes requested │
-│                         │  ▸ 002 fix login           committed a1b2c3d │
-│                         │ ── worker1 output (following) · implementing…│
-│                         │     edit  app.py                             │
-└─────────────────────────┴──────────────────────────────────────────────┘
-```
-
-A running worker row shows the task, round (`r1/3`), elapsed time and step count; the `↳` line under it is its last action and how long ago that was. After three minutes without output the row becomes a `quiet` warning. The lower pane's header repeats a running worker's summary, and a task whose job is still queued behind another task on a busy worker reads `queued for worker1 (busy with 051)`.
-
-Dashboard keys:
-
-| key | does |
-|---|---|
-| `↑` `↓` / `j` `k` | move |
-| `enter` | task: show or hide its plan, reports and reviews · session: show its tasks · a session's task: jump to it in TASKS · file: read it · worker: show its output · reviewer: show its output (or, while the planner reviews, choose its model) · review rounds: change the limit · sandbox: turn it on or off · `+ add worker`: add one |
-| `d` | the selected task's diff (also from a session's task) |
-| `l` | choose whose output the bottom pane shows (a worker's or the reviewer's; default: whoever is working) |
-| `m` | change a model: the selected row's (planner, reviewer or worker), or pick which one; type a name if it is not listed |
-| `t` | the same for a thinking level (the reviewer has one only while a model reviews) |
-| `v` | choose who reviews each round: the planner (the chat) or a model (Claude or opencode); type a name if it is not listed |
-| `L` | change how many review rounds a task gets before aaagent asks you (1–50, from 1–10 or typed) |
-| `S` | turn the OS sandbox for worker and reviewer jobs on or off (it needs bubblewrap) |
-| `B` | git branch mode: current branch, new branch, or new branch + pull request (see Branches and pull requests) |
-| `+` | add a worker, after picking its model |
-| `-` | remove the selected worker, after a y/n question |
-| `a` | abandon the selected task, after a y/n question |
-| `o` | open the selected session in the chat pane, after a y/n question (shown for a session row in aaagent's tmux layout) |
-| `x` | delete the selected session and its conversation, after a y/n question |
-| `N` | start a new session (closes this chat; shown in aaagent's tmux layout) |
-| `R` | restore an earlier session, picked from a list (shown in aaagent's tmux layout) |
-| `K` | kill every aaagent process of this project: chat, workers, reviewer and running jobs, after a y/n question |
-| `?` | all keys · `q` closes a view, or quits the dashboard |
-
-**SESSIONS** lists the chat sessions newest first, the open one marked `open`, with the tasks each one created. `enter` on a session shows those tasks; `enter` on one of them jumps to it in TASKS, so its plan, reports, reviews and diff are there too. `N` starts a new session, `R` picks an earlier one from a list, and `o` reopens the one that is selected.
-
-The dashboard beeps and says so in its bottom line when a task is committed or needs you.
-
-`K` (or `aaagent kill` in any terminal) is the emergency stop: it kills the chat, the workers, the reviewer, their running jobs and background dispatches, and closes aaagent's tmux window. Queued jobs and task statuses stay as they are, so `aaagent dispatch` can pick them up again later; `aaagent kill --dry-run` only lists what it would kill.
 
 ### opencode as the planner
 
@@ -372,7 +599,7 @@ Switching to or from `none` is refused while tasks are active or a branch is ope
 
 The chat runs on the machine where aaagent runs, so an image has to be on that machine first: copy it with `scp`, or drag it into VSCode's Explorer. Then run `aaagent attach shot.png`; it types `@.aaagent/attachments/…` into the chat, and Opus reads the image. You can also type `@path/to/image.png` in the chat yourself. A path from another computer (for example `/Users/me/Downloads/band.jpg` or `C:\Users\me\Downloads\band.jpg` over Remote-SSH) is not a file on the server, so Opus cannot open it: it tells you to attach the image instead, and in VSCode dropping it on the chat with Shift copies it for you. That Shift-drop works for any file up to 5 MB, not only images, and Windows paths are understood. On a desktop Linux session, `xclip -selection clipboard -t image/png -o | aaagent attach -` attaches the clipboard. Attachments live in `.aaagent/attachments/`: they are never committed, and you can delete them at any time. An opencode planner gets images the same way (`aaagent attach`, VS Code Attach Image / Shift-drop): it opens each mentioned image with its read tool, so the planner model must accept images (for example `opencode-go/deepseek-v4.1-flash` or `opencode-go/hy4`); a text-only model says it cannot see the image. For a path from the user's computer, the opencode planner runs `aaagent fetch-local`, which does what the Claude hook does.
 
-## Background work
+### Background work
 
 `aaagent dispatch <task>` starts a detached driver that runs the loop. The command in your
 chat only follows its output; a second dispatch of a task whose driver is already running
@@ -389,7 +616,7 @@ a running dispatch again, and `aaagent logs -f <worker>` follows a worker's outp
 dispatches. An approved task still waits for the planner's go in the next chat before it is
 committed.
 
-## Safety rules
+### Safety rules
 
 Code enforces these; they are not just prompt instructions:
 
@@ -405,7 +632,7 @@ Code enforces these; they are not just prompt instructions:
 
 Without the sandbox these are permission rules, not a sandbox. Workers run as your user, so treat this like giving a junior developer a shell on the machine.
 
-## Configuration
+### Configuration
 
 Put overrides in `~/.config/aaagent/config.toml`, or in `<project>/.aaagent/config.toml` for one project. All options and their defaults are in [config.default.toml](config.default.toml). `aaagent model`, `aaagent thinking` and `aaagent review-rounds` edit these files for you: `aaagent model planner sonnet`, `aaagent thinking planner xhigh`, `aaagent review-rounds 5`, and `--project` for the project config.
 
@@ -468,36 +695,6 @@ timeout_minutes = 0               # 0 = the [integration] timeout
 
 `opencode models` lists the model ids you can use. CLI `aaagent workers add` only edits the worker list: the new worker shows up in the dashboard, and its daemon starts with its first job, with `aaagent workers start`, or the next time a chat starts workers (a terminal `aaagent`, or VS Code's **Start Workers** or a new chat). A CLI-added worker gets its VS Code log terminal only when the extension next starts workers, not when it is added; **Add Worker…** in VS Code starts the daemon and opens the log terminal at once. CLI `aaagent workers remove` edits the worker list and also stops that worker's daemon.
 
-## Files in a project
-
-```
-.aaagent/                       (listed in .git/info/exclude, never committed)
-  config.toml       this project's config overrides
-  lessons.md        project lessons, appended to implement, fix and review prompts
-  tasks/003-add-shout-function/
-    plan.md  report-1.md  review-1.md  state.json
-    check-N.md  driver.json  driver.lock
-    logs/    raw worker transcripts (jsonl), driver.log and job results
-  queue/<worker>/   pending and running jobs
-  results/          finished job results
-  workers/          worker pids and logs
-    activity/       live activity (last action, steps, tokens) of running jobs
-  worktrees/        per-task git worktrees ([parallel] isolation = "worktree")
-  attachments/      images from `aaagent attach`
-  fetch/            image copy requests between the chat and VSCode
-  shadow.git/       aaagent's own git history in No Git mode
-  active-tasks.json which tasks are running in this working tree now
-  active-tasks.lock serializes task starts in this working tree
-  batch.json        the open session branch and the tasks that share it
-  batches/          every finished branch, with its commits and pull request
-  chat.json         the last chat's session id, for `aaagent -c`
-  sessions.json     the chat sessions and the tasks each one created
-  opencode-chat/    an opencode planner's `opencode.json` and orchestrator agent file
-  new-chat-pending.json  a pr-auto pull request is open; the chat restarts
-  chat-pane         the tmux pane of the chat, for `aaagent attach`
-  run-orchestrator.sh    the tmux chat pane's script (claude, then stop --idle)
-```
-
 ## Development
 
 ```bash
@@ -507,34 +704,3 @@ python3 vscode/build_vsix.py               # → vscode/dist/local.aaagent-<vers
 ```
 
 `AAAGENT_POLL_SECONDS` shortens the daemon and dispatch polling interval and is meant for tests.
-
-| path | role |
-|---|---|
-| `lib/aaagent/cli.py` | commands |
-| `lib/aaagent/config.py` | config loading: defaults, user config, project config |
-| `lib/aaagent/models.py` | model, reviewer, worker add/remove and review-round changes (`aaagent model`, `reviewer`, `workers`, `review-rounds`, `thinking`) |
-| `lib/aaagent/attach.py` | `aaagent attach`: copy images and mention them in the chat |
-| `lib/aaagent/session.py` | launches Claude or opencode and the workers (tmux or background), chat restore |
-| `lib/aaagent/chat_idle.py` | the detached watcher that restarts an opencode chat after `aaagent pr` (pr-auto) |
-| `lib/aaagent/sessions.py` | the chat sessions: history, and which session created each task |
-| `lib/aaagent/tui.py` | the terminal dashboard (`aaagent ui`) |
-| `lib/aaagent/status.py` | status data and the dashboard's view logic |
-| `lib/aaagent/worker.py` | worker daemon and file queue |
-| `lib/aaagent/killer.py` | `aaagent kill`: finds and kills the project's aaagent processes |
-| `lib/aaagent/backends.py` | worker backends: opencode and headless Claude Code |
-| `lib/aaagent/dispatch.py` | queues phases, waits, falls back, checks results |
-| `lib/aaagent/driver.py` | the background dispatch driver: start, follow and finish a detached run |
-| `lib/aaagent/tasks.py` | task files and the rules for the next phase |
-| `lib/aaagent/worktrees.py` | per-task git worktrees: create, sync files, merge, remove |
-| `lib/aaagent/branching.py` | session branches, pull requests, integration check |
-| `lib/aaagent/gitutil.py` | git helpers, No Git shadow repository |
-| `vscode/extension.js` | VSCode extension: commands, refresh, notifications |
-| `vscode/src/` | tree views, terminals, diff view, and the pure UI logic (`model.js`) |
-| `prompts/` | `orchestrator.md` with its conditional additions (`orchestrator-worker-review.md`, `orchestrator-no-git.md`, `orchestrator-worktree.md`, `orchestrator-opencode.md`) and the four worker prompts (`worker-implement.md`, `worker-fix.md`, `worker-review.md`, `worker-commit.md`) |
-| `opencode/agents/` | worker agent definitions and permissions |
-| `claude/hooks/guard_edit.py` | blocks Opus edits outside `.aaagent/` |
-| `claude/hooks/guard_worker.py` | keeps Claude workers away from secrets and the planner's files |
-| `claude/hooks/record_session.py` | records the chat's session id for `aaagent -c` |
-| `claude/hooks/local_images.py` | copies images from the user's computer that a prompt mentions (VSCode; also behind `aaagent fetch-local`) |
-| `claude/hooks/chat_stop.py` | Stop hook: replaces the chat after `aaagent pr` in pr-auto mode |
-| `claude/hooks/chat_restart.py` | restarts the tmux chat, run detached by chat_stop |
