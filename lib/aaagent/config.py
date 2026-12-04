@@ -263,6 +263,47 @@ class Config:
     def review_agent(self) -> str:
         return self.data["workers"].get("review_agent", "aaagent-reviewer")
 
+    # -- sandbox -----------------------------------------------------------
+    def _worker_settings(self) -> dict:
+        """The settings (non-table entries) of `[workers]`; {} when it is missing or bad."""
+        workers = self.data.get("workers")
+        return workers if isinstance(workers, dict) else {}
+
+    @staticmethod
+    def _string_list(value: object, default: list[str]) -> list[str]:
+        """A TOML string/list as a list of strings; a missing value gives `default`."""
+        if value is None:
+            return list(default)
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, (list, tuple)):
+            return [item for item in value if isinstance(item, str)]
+        return []
+
+    @property
+    def worker_sandbox(self) -> str:
+        """`"on"` or `"off"`: whether worker jobs run in an OS sandbox (default off)."""
+        value = self._worker_settings().get("sandbox", "off")
+        text = str(value).strip().lower()
+        return "on" if text in ("on", "true") else "off"
+
+    @property
+    def sandbox_writable(self) -> list[str]:
+        """Extra paths (besides the work tree) a sandboxed worker may write."""
+        return self._string_list(self._worker_settings().get("sandbox_writable"),
+                                 ["~/.cache", "~/.npm"])
+
+    @property
+    def sandbox_hide(self) -> list[str]:
+        """Top-level file patterns masked read-only or from reads (secrets by default)."""
+        return self._string_list(self._worker_settings().get("sandbox_hide"),
+                                 [".env", ".env.*"])
+
+    @property
+    def sandbox_allowed_domains(self) -> list[str]:
+        """Domains a sandboxed worker may reach; empty means none."""
+        return self._string_list(self._worker_settings().get("sandbox_allowed_domains"), [])
+
     # -- flow --------------------------------------------------------------
     @property
     def flow(self) -> dict:
