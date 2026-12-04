@@ -1,11 +1,13 @@
 """The orchestrator chat on opencode: the command, its config, sessions and model choices."""
 
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -13,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
-from aaagent import models, session, sessions  # noqa: E402
+from aaagent import cli, models, session, sessions  # noqa: E402
 from aaagent.config import PLANNER_CHOICES, Config, project_config_path  # noqa: E402
 
 FAKE_OC = ROOT / "tests" / "fake_opencode.py"
@@ -65,10 +67,14 @@ class OpenCodeChatTest(unittest.TestCase):
         config_dir = self.project / ".aaagent" / "opencode-chat"
         self.assertEqual(cmd, [
             "env", f"PWD={self.project}", f"OPENCODE_CONFIG_DIR={config_dir}",
+            f'OPENCODE_CONFIG_CONTENT={{"default_agent":"aaagent-orchestrator","model":"{DS}"}}',
             str(FAKE_OC), "--standalone", "-s", "ses_aaagent_test", str(self.project),
         ])
-        self.assertEqual(json.loads((config_dir / "opencode.json").read_text()),
-                         {"default_agent": "aaagent-orchestrator", "model": DS})
+        config = json.loads((config_dir / "opencode.json").read_text())
+        self.assertEqual(config, {"default_agent": "aaagent-orchestrator", "model": DS})
+        content = next(arg for arg in cmd if arg.startswith("OPENCODE_CONFIG_CONTENT="))
+        self.assertEqual(json.loads(content.split("=", 1)[1]), config,
+                         "the env override and opencode.json must not drift")
         self.assertTrue((config_dir / "agents" / "aaagent-orchestrator.md").is_file())
 
         cmd = session.chat_command(self.project, cfg, "do the thing",
@@ -151,6 +157,8 @@ class OpenCodeChatTest(unittest.TestCase):
         self.assertIn("## Running on opencode", text)
         self.assertIn("open every mentioned image with your read tool", text)
         self.assertIn("aaagent fetch-local", text)
+        self.assertIn("fetch-local -- '", text)
+        self.assertNotIn('fetch-local "<the user\'s message>"', text)
         self.assertNotIn("Image attachments are not available", text)
 
     def test_the_git_rules_the_worker_denies_are_denied_here_too(self):
@@ -190,6 +198,15 @@ class OpenCodeChatTest(unittest.TestCase):
         session.write_opencode_chat_config(self.project, cfg, model="opencode-go/kimi-k3")
         data = json.loads((session.opencode_chat_dir(self.project) / "opencode.json").read_text())
         self.assertEqual(data["model"], "opencode-go/kimi-k3")
+
+    def test_fetch_local_takes_single_quoted_paths_after_the_double_dash(self):
+        env = {k: v for k, v in os.environ.items() if k != "AAAGENT_VSCODE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = cli.main(["fetch-local", "--", "/Users/me/x.png"])
+        self.assertEqual(code, 0)
+        self.assertIn("/Users/me/x.png", buf.getvalue())
 
     # -- cross-backend resume ------------------------------------------------
 

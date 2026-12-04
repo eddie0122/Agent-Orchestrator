@@ -63,6 +63,40 @@ class IsIdleAfterTest(unittest.TestCase):
                 self.assertFalse(chat_idle.is_idle_after(bad, 1000))
 
 
+class ChatRunningTest(unittest.TestCase):
+    def ps(self, lines, returncode=0):
+        return SimpleNamespace(returncode=returncode, stdout="\n".join(lines) + "\n", stderr="")
+
+    def test_a_running_chat_is_found(self):
+        run = mock.Mock(return_value=self.ps([
+            "python -m aaagent.chat_idle /p SID 1",
+            "opencode --standalone -s SID /p",
+        ]))
+        self.assertTrue(chat_idle.chat_running("SID", "opencode", run=run))
+        self.assertEqual(run.call_args.args[0], ["ps", "-eo", "args="])
+        self.assertEqual(run.call_args.kwargs["timeout"], 10)
+        self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+    def test_the_watcher_and_an_export_do_not_count(self):
+        run = mock.Mock(return_value=self.ps([
+            "python -m aaagent.chat_idle /p SID 1",
+            "opencode session export SID --standalone",
+        ]))
+        self.assertFalse(chat_idle.chat_running("SID", "opencode", run=run))
+
+    def test_an_absolute_opencode_binary_with_the_long_session_flag_is_found(self):
+        run = mock.Mock(return_value=self.ps([
+            "/home/u/.opencode/bin/opencode --standalone --session SID /p",
+        ]))
+        self.assertTrue(chat_idle.chat_running("SID", "opencode", run=run))
+
+    def test_a_failed_or_raising_ps_is_unknown(self):
+        for run in (mock.Mock(return_value=self.ps([], returncode=1)),
+                    mock.Mock(side_effect=OSError("no ps"))):
+            with self.subTest(run=run):
+                self.assertIsNone(chat_idle.chat_running("SID", "opencode", run=run))
+
+
 class WaitUntilIdleTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -116,6 +150,29 @@ class WaitUntilIdleTest(unittest.TestCase):
             self.project, "ses_aaagent1", 2000, "opencode", sleep=mock.Mock(), run=run))
         self.assertEqual(run.call_count, 3)
 
+    def test_two_gone_results_stop_the_wait(self):
+        alive = mock.Mock(return_value=False)
+        run = mock.Mock(return_value=result(export(user(3000))))
+        status = {}
+        self.assertFalse(chat_idle.wait_until_idle(
+            self.project, "ses_aaagent1", 2000, "opencode", sleep=mock.Mock(), run=run,
+            alive=alive, status=status))
+        self.assertLessEqual(run.call_count, 2)
+        self.assertEqual(alive.call_count, 2)
+        self.assertEqual(status["reason"], "gone")
+
+    def test_an_unknown_chat_state_keeps_waiting_until_idle(self):
+        alive = mock.Mock(return_value=None)
+        run = mock.Mock(side_effect=[
+            result(export(user(3000))),
+            result(export(idle(3000))),
+        ])
+        self.assertTrue(chat_idle.wait_until_idle(
+            self.project, "ses_aaagent1", 2000, "opencode", sleep=mock.Mock(), run=run,
+            alive=alive))
+        self.assertEqual(alive.call_count, 2)
+        self.assertEqual(run.call_count, 2)
+
 
 class MainTest(unittest.TestCase):
     def setUp(self):
@@ -126,13 +183,21 @@ class MainTest(unittest.TestCase):
         self.pending = self.project / ".aaagent" / "new-chat-pending.json"
         self.log = self.project / ".aaagent" / "workers" / "chat-restart.log"
 
-    def run_main(self, idle: bool) -> int:
+    def run_main(self, idle: bool, reason: str | None = None) -> int:
+        def fake_wait(project, session_id, since_ms, binary, **kwargs):
+            if reason is not None:
+                kwargs["status"]["reason"] = reason
+            return idle
+
         with mock.patch.object(chat_idle.Config, "load",
                                return_value=SimpleNamespace(opencode_bin="opencode")), \
-                mock.patch.object(chat_idle, "wait_until_idle", return_value=idle) as wait, \
+                mock.patch.object(chat_idle, "wait_until_idle", side_effect=fake_wait) as wait, \
                 mock.patch.object(chat_idle, "run_stop_hook") as hook:
             code = chat_idle.main([str(self.project), "ses_aaagent1", "1234"])
-        wait.assert_called_once_with(self.project, "ses_aaagent1", 1234, "opencode")
+        self.assertEqual(wait.call_args.args,
+                         (self.project, "ses_aaagent1", 1234, "opencode"))
+        self.assertTrue(callable(wait.call_args.kwargs["alive"]))
+        self.assertIsInstance(wait.call_args.kwargs["status"], dict)
         self.hook = hook
         return code
 
@@ -147,6 +212,15 @@ class MainTest(unittest.TestCase):
         self.hook.assert_not_called()
         self.assertFalse(self.pending.exists(), "a later Stop hook must not fire it by surprise")
         self.assertIn("did not finish in time", self.log.read_text())
+
+    def test_when_the_chat_is_gone_the_marker_is_dropped(self):
+        self.pending.write_text("{}")
+        self.assertEqual(self.run_main(False, reason="gone"), 0)
+        self.hook.assert_not_called()
+        self.assertFalse(self.pending.exists(), "the chat is gone: no restart is wanted")
+        text = self.log.read_text()
+        self.assertIn("gone", text)
+        self.assertNotIn("did not finish in time", text)
 
     def test_too_few_arguments_do_nothing(self):
         self.assertEqual(chat_idle.main([]), 0)

@@ -61,19 +61,61 @@ def is_idle_after(export: dict, since_ms: int) -> bool:
         return False
 
 
+def chat_running(session_id: str, opencode_bin: str, run=subprocess.run) -> bool | None:
+    """Whether the chat's opencode process is still running; None when that is unknown.
+
+    A running chat looks like `opencode --standalone -s ses_aaagent… /path/to/project` in
+    `ps`. The watcher's own command line also carries the session id, so only a process whose
+    argv[0] is the opencode binary and that is not an `export` counts. `ps` failures and
+    timeouts are unknown (`None`): keep waiting rather than restart a chat that may be there.
+    """
+    try:
+        done = run(["ps", "-eo", "args="], capture_output=True, text=True, timeout=10,
+                   stdin=subprocess.DEVNULL)
+    except Exception:  # noqa: BLE001 - ps may be missing or blocked: unknown, keep waiting
+        return None
+    if done.returncode != 0:
+        return None
+    names = {os.path.basename(opencode_bin), "opencode"}
+    for line in (done.stdout or "").splitlines():
+        tokens = line.split()
+        if not tokens or os.path.basename(tokens[0]) not in names or "export" in tokens:
+            continue
+        for index, token in enumerate(tokens[:-1]):
+            if token in ("-s", "--session") and tokens[index + 1] == session_id:
+                return True
+    return False
+
+
 def wait_until_idle(project: Path, session_id: str, since_ms: int, opencode_bin: str,
                     poll: float = DEFAULT_POLL_SECONDS, limit: float = DEFAULT_WAIT_SECONDS,
-                    sleep=time.sleep, run=subprocess.run) -> bool:
+                    sleep=time.sleep, run=subprocess.run, alive=None,
+                    status: dict | None = None) -> bool:
     """Poll `opencode session export` until the chat finished a reply, or give up.
 
     Failed runs and unreadable JSON are ignored: opencode may still be starting, or the chat
     may be in the middle of a turn. `limit` is measured with the monotonic clock.
+
+    `alive` is called before every export: when it reports the chat process gone twice in a
+    row the wait stops, so a closed chat is not polled for half an hour. `status`, when given,
+    is filled with `{"reason": "gone"|"timeout"}` so the caller can log why it stopped.
     """
     env = dict(os.environ)
     env["PWD"] = str(project)
     command = [opencode_bin, "session", "export", str(session_id), "--standalone"]
     deadline = time.monotonic() + limit
+    gone = 0
     while True:
+        if alive is not None:
+            running = alive()
+            if running is False:
+                gone += 1
+                if gone >= 2:
+                    if status is not None:
+                        status["reason"] = "gone"
+                    return False
+            else:
+                gone = 0
         try:
             done = run(command, capture_output=True, text=True, timeout=EXPORT_TIMEOUT_SECONDS,
                        stdin=subprocess.DEVNULL, cwd=project, env=env)
@@ -83,6 +125,8 @@ def wait_until_idle(project: Path, session_id: str, since_ms: int, opencode_bin:
             pass
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if status is not None:
+                status["reason"] = "timeout"
             return False
         sleep(min(poll, remaining))
 
@@ -111,13 +155,17 @@ def main(argv: list[str]) -> int:
         session_id = str(argv[1])
         since_ms = int(argv[2])
         cfg = Config.load(project)
-        if wait_until_idle(project, session_id, since_ms, cfg.opencode_bin):
+        status: dict = {}
+        if wait_until_idle(project, session_id, since_ms, cfg.opencode_bin,
+                           alive=lambda: chat_running(session_id, cfg.opencode_bin),
+                           status=status):
             log(project, f"opencode chat {session_id} finished its reply; restarting the chat")
             run_stop_hook(project)
         else:
             (project / ".aaagent" / "new-chat-pending.json").unlink(missing_ok=True)
-            log(project, f"opencode chat {session_id} did not finish in time; "
-                         "dropped the new-chat request")
+            why = ("the opencode chat is gone" if status.get("reason") == "gone"
+                   else "did not finish in time")
+            log(project, f"opencode chat {session_id} {why}; dropped the new-chat request")
     except Exception:  # noqa: BLE001 - a detached watcher must only ever log its failures
         if project is not None:
             log(project, "could not wait for the opencode chat:\n" + traceback.format_exc())

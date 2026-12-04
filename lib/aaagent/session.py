@@ -182,10 +182,15 @@ def _write_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def opencode_chat_config(cfg: Config, model: str | None = None) -> dict:
+    """The opencode config for the chat: opencode.json and OPENCODE_CONFIG_CONTENT share it."""
+    return {"default_agent": "aaagent-orchestrator", "model": model or cfg.planner_model}
+
+
 def write_opencode_chat_config(project: Path, cfg: Config, model: str | None = None) -> Path:
     """Write opencode's config and agent file for the chat; returns their directory."""
     directory = opencode_chat_dir(project)
-    data = {"default_agent": "aaagent-orchestrator", "model": model or cfg.planner_model}
+    data = opencode_chat_config(cfg, model)
     _write_atomic(directory / "opencode.json", json.dumps(data, indent=2) + "\n")
     _write_atomic(directory / "agents" / "aaagent-orchestrator.md",
                   opencode_agent_text(cfg, project))
@@ -199,7 +204,12 @@ def new_opencode_session_id() -> str:
 def opencode_command(project: Path, cfg: Config, first_prompt: str | None,
                      session_id: str, model: str | None = None) -> list[str]:
     directory = write_opencode_chat_config(project, cfg, model)
+    # A project's own opencode.json can set `default_agent` too, which wins over
+    # OPENCODE_CONFIG_DIR. OPENCODE_CONFIG_CONTENT is applied last, so our agent wins while
+    # the project's other settings (MCP servers etc.) still load.
+    content = json.dumps(opencode_chat_config(cfg, model), separators=(",", ":"))
     cmd = ["env", f"PWD={project}", f"OPENCODE_CONFIG_DIR={directory}",
+           f"OPENCODE_CONFIG_CONTENT={content}",
            cfg.opencode_bin, "--standalone", "-s", session_id]
     if first_prompt:
         cmd += ["--prompt", first_prompt]

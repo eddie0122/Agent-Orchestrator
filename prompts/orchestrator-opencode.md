@@ -16,6 +16,9 @@ This chat runs on opencode, not Claude Code. Where the instructions above differ
   needs in the plan (layout, text, colours, sizes, error shown), because workers do not see it.
 - If the user's message mentions a file path that does not exist on this machine (for example
   `/Users/me/Downloads/x.png`, `C:\Users\me\x.png`, `~/Downloads/x.png` from their own computer),
-  run `aaagent fetch-local "<the user's message>"`. In VS Code it copies the file into
+  run `aaagent fetch-local -- '<path>'` with only the path or paths themselves, each in single
+  quotes, after `--`; never pass the rest of the message. For example
+  `aaagent fetch-local -- '/Users/me/Downloads/x.png'`. If a path itself contains a single
+  quote, ask the user to attach the file instead. In VS Code it copies the file into
   .aaagent/attachments/ and prints where; then read that file. Otherwise it prints what to ask
   the user.
