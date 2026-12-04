@@ -195,7 +195,8 @@ class SessionSummaryTest(unittest.TestCase):
         self.assertEqual(status.ago(self.iso(hours=3), now), "3 h ago")
         self.assertEqual(status.ago(self.iso(days=1), now), "1 day ago")
         self.assertEqual(status.ago(self.iso(days=2), now), "2 days ago")
-        self.assertEqual(status.ago(self.iso(days=13), now), "13 days ago")
+        self.assertEqual(status.ago(self.iso(days=6), now), "6 days ago")
+        self.assertEqual(status.ago(self.iso(days=13), now), "2026-10-31")
         self.assertEqual(status.ago(self.iso(days=30), now), "2026-10-14")
         self.assertEqual(status.ago("not a date", now), "")
         self.assertEqual(status.ago(None, now), "")
@@ -223,8 +224,9 @@ class RowsTest(unittest.TestCase):
         rows = status.rows(d)
         self.assertEqual([r.kind for r in rows],
                          ["header", "planner", "header", "reviewer", "review_rounds", "header",
-                          "worker", "worker", "add_worker", "header", "note", "header", "task"])
-        self.assertEqual(rows[9].text, "SESSIONS")
+                          "worker", "worker", "sandbox", "add_worker", "header", "note",
+                          "header", "task"])
+        self.assertEqual(rows[10].text, "SESSIONS")
         self.assertTrue(rows[-1].text.startswith("▸ 004 health"))
         rows = status.rows(d, {"004-health"})
         self.assertEqual([r.text for r in rows if r.kind == "file"], ["plan.md", "report-1.md", "review-1.md"])

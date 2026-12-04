@@ -23,6 +23,15 @@ claude_bin = ""
 implement_agent = "aaagent-worker"
 commit_agent = "aaagent-committer"
 review_agent = "aaagent-reviewer"
+# Opt-in OS sandbox for worker and reviewer jobs (not the commit job; the key lives under
+# [workers] but covers the reviewer too). "on" = opencode jobs run inside
+# bubblewrap (writes only to the task's folder, its git dir and the dirs below; .env files hidden;
+# network stays on) and Claude jobs get Claude Code's sandbox (same files; Bash network only to
+# sandbox_allowed_domains). Needs `sudo apt-get install bubblewrap socat`; check with `aaagent doctor`.
+sandbox = "off"
+sandbox_writable = ["~/.cache", "~/.npm"]   # extra writable dirs (caches your tests need)
+sandbox_hide = [".env", ".env.*"]           # project files sandboxed jobs cannot read (.env.example stays)
+sandbox_allowed_domains = []                # hosts Claude jobs' Bash may reach
 
 # Workers are generic slots: worker1, worker2, worker3, …, and any of them may run any
 # model. The two tables below are only a starting set, used while neither the user config
@@ -78,7 +87,8 @@ parallel = 1
 # backend = "opencode" | "claude"   # optional; inferred from the model like workers
 
 [git]
-# false = .aaagent/ is listed in .git/info/exclude and never committed.
+# false = .aaagent/ is listed in .git/info/exclude. true = it is not, so you can commit it
+# yourself; aaagent's own task commits never include it.
 track_agent_dir = false
 # true = aaagent commits an approved task itself (plain git add + git commit), using the
 # `## Commit message` section of the worker's report. false, or a report without one, means a

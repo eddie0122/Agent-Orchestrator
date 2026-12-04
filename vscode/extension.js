@@ -554,6 +554,29 @@ function activate(context) {
     await refresh();
   }
 
+  /** Whether worker and reviewer jobs run in an OS sandbox (bubblewrap, or Claude Code's own sandbox). */
+  async function selectSandbox() {
+    const p = project();
+    if (!p) return;
+    const current = ((store.data && store.data.sandbox) || {}).mode || "off";
+    const choice = await vscode.window.showQuickPick(model.sandboxChoices(current), {
+      placeHolder: "OS sandbox for worker and reviewer jobs (applies from each one's next job)",
+      matchOnDescription: true,
+    });
+    if (!choice) return;
+    const scope = await vscode.window.showQuickPick([
+      { label: "All projects", description: "~/.config/aaagent/config.toml", project: false },
+      { label: "This project only", description: ".aaagent/config.toml", project: true },
+    ], { placeHolder: "Save where?" });
+    if (!scope) return;
+    const out = await cli.exec(p, ["sandbox", choice.value, ...(scope.project ? ["--project"] : [])]);
+    const text = model.short(out, 300);
+    const notable = out.split("\n").some((line) => /^(warning|note):/.test(line.trim()));
+    if (notable) await vscode.window.showWarningMessage(text);
+    else await vscode.window.showInformationMessage(text);
+    await refresh();
+  }
+
   function command(id, fn) {
     sub(vscode.commands.registerCommand(id, async (...args) => {
       try {
@@ -607,6 +630,8 @@ function activate(context) {
   command("aaagent.selectReviewer", () => selectReviewer());
 
   command("aaagent.selectReviewRounds", () => selectReviewRounds());
+
+  command("aaagent.selectSandbox", () => selectSandbox());
 
   command("aaagent.selectBranchMode", () => selectBranchMode());
 

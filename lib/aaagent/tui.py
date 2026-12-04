@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import branching, dispatch, gitutil, killer, models, session, sessions, status, tasks, worker
+from . import branching, dispatch, gitutil, killer, models, session, sessions, status, tasks, worker, worktrees
 from .config import Config, MAX_REVIEW_ROUNDS, MIN_REVIEW_ROUNDS
 from .status import Row
 from .tasks import FlowError
@@ -39,6 +39,7 @@ HELP = [
     ("t", "change a thinking level (the same rows as m)"),
     ("v", "choose who reviews each round: the planner (the chat) or a model"),
     ("L", "change how many review rounds a task gets before aaagent asks you"),
+    ("S", "sandbox: on or off (an OS sandbox for worker and reviewer jobs; needs bubblewrap)"),
     ("B", "git mode: current branch, new branch, new branch + pull request (ask or auto), or no git"),
     ("+", "add a worker (pick its model)"),
     ("-", "remove the selected worker (asks first)"),
@@ -151,7 +152,8 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
     """Apply one key press to the UI state. Returns an action for the caller to carry out:
     ("quit",) ("refresh",) ("open", path, title) ("diff", task_id) ("abandon", task_id)
     ("restore",) ("open_session", session_id) ("delete_session", session_id) ("new_chat",)
-    ("help",) ("model", target) ("thinking", target) ("review_rounds",) ("add_worker",)
+    ("help",) ("model", target) ("thinking", target) ("review_rounds",) ("sandbox",)
+    ("add_worker",)
     ("remove_worker", name) ("branch_mode",) ("kill_all",), or None when the key only changed
     what is shown.
     `reviewer_job` says whether a model reviews each round (so the reviewer has output).
@@ -245,6 +247,8 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
         return ("model", "reviewer")
     if key == ord("L"):
         return ("review_rounds",)
+    if key == ord("S"):
+        return ("sandbox",)
     if key == ord("B"):
         return ("branch_mode",)
     if key == ord("+"):
@@ -287,6 +291,8 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
             ui.message = "showing reviewer output"
         elif row.kind == "review_rounds":
             return ("review_rounds",)
+        elif row.kind == "sandbox":
+            return ("sandbox",)
         elif row.kind == "worker":
             ui.output_worker = row.text
             ui.message = f"showing {row.text} output"
@@ -472,6 +478,21 @@ def git_summary(data: dict | None) -> str:
     return text
 
 
+def task_diff_text(project: Path, task) -> tuple[str, str]:
+    """What the `diff` view shows: a committed task's commit, else its changes.
+
+    Returns the title suffix and the text. The changes come from the task's worktree when it
+    has one, like `aaagent diff`.
+    """
+    state = task.load()
+    commit = state.get("commit")
+    if state.get("status") == "committed" and commit:
+        return f"commit {commit[:12]}", gitutil.show(project, commit)
+    return ("changes since the task started",
+            gitutil.full_diff(worktrees.workdir(project, task), state.get("base_commit"),
+                              task.pathspecs()))
+
+
 def snapshot(project: Path, width: int = 80) -> str:
     """The dashboard's lists as plain text (`aaagent ui --snapshot`)."""
     data = status.status_data(project, Config.load(project))
@@ -563,10 +584,9 @@ class Dashboard:
                 self.ui.view = View(action[2], text.expandtabs(4).splitlines() or ["(empty)"])
             elif name == "diff":
                 task = tasks.find(self.project, action[1])
-                text = gitutil.full_diff(self.project, task.load().get("base_commit"),
-                                         task.pathspecs())
+                suffix, text = task_diff_text(self.project, task)
                 lines = text.expandtabs(4).splitlines() or ["(no changes)"]
-                self.ui.view = View(f"{task.id} / changes since the task started", lines, "diff")
+                self.ui.view = View(f"{task.id} / {suffix}", lines, "diff")
             elif name == "abandon":
                 self.ui.message = dispatch.abandon(self.project, action[1]).splitlines()[0]
                 self.load()
@@ -673,6 +693,14 @@ class Dashboard:
                 notes = models.set_review_rounds(self.project, action[2] == "project", action[1])
                 self.load()
                 self.ui.message = "; ".join(notes[:2])
+            elif name == "sandbox":
+                self.pick_sandbox()
+            elif name == "sandbox_pick":
+                self.pick_scope(("sandbox_save", action[1]))
+            elif name == "sandbox_save":
+                notes = models.set_sandbox(self.project, action[2] == "project", action[1])
+                self.load()
+                self.ui.message = "; ".join(notes[:3])
             elif name == "branch_mode":
                 self.pick_branch_mode()
             elif name == "branch_mode_pick":
@@ -754,6 +782,16 @@ class Dashboard:
         items.append(("type a number…", TYPE_NEW, ""))
         self.ui.picker = Picker("max review rounds per task", items,
                                 action=("review_rounds_pick",))
+
+    def pick_sandbox(self) -> None:
+        """Whether worker jobs run in an OS sandbox (it needs bubblewrap)."""
+        now = Config.load(self.project).worker_sandbox
+        items = [
+            ("on", "on",
+             "current" if now == "on" else "OS sandbox for worker and reviewer jobs (bubblewrap)"),
+            ("off", "off", "current" if now == "off" else "permission rules only"),
+        ]
+        self.ui.picker = Picker("sandbox (workers and reviewer)", items, action=("sandbox_pick",))
 
     def pick_branch_mode(self) -> None:
         """Where tasks commit: the checked-out branch, a new one, a new one plus a PR, or no git."""

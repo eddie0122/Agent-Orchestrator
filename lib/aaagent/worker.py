@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import backends, gitutil
+from . import backends, gitutil, sandbox
 from .backends import BOLD, DIM, GREEN, RED, RESET, color_enabled, paint
 from .config import REVIEWER, Config, infer_backend
 
@@ -44,6 +44,20 @@ def poll_seconds(default: float | None = None) -> float:
 
 # How often an idle daemon looks whether aaagent's own code changed (it then restarts itself).
 RELOAD_CHECK_SECONDS = 5.0
+# How often an idle daemon looks whether its project's .aaagent folder still exists (it then
+# stops: nothing is left to poll or clean up).
+PROJECT_CHECK_SECONDS = 5.0
+
+
+def project_check_seconds() -> float:
+    """How often an idle daemon checks that its project still has a .aaagent folder.
+
+    PROJECT_CHECK_SECONDS, but never more than four polls apart and at least 0.05 s. A test
+    that sets AAAGENT_POLL_SECONDS low therefore gets a fast check without another setting.
+    """
+    return min(PROJECT_CHECK_SECONDS, max(poll_seconds() * 4, 0.05))
+
+
 # The most review jobs one daemon runs at once ([reviewer] parallel).
 MAX_PARALLEL = 8
 # One colour per worker, picked by its position in the configured worker list.
@@ -319,11 +333,55 @@ def clean(line: str) -> str:
     return action[:160]
 
 
+def _current_config(project: Path, cfg: Config) -> Config:
+    """The config as it is on disk now; `cfg` when it cannot be read.
+
+    A daemon loads its config once, but sandbox settings must apply from the next job on.
+    """
+    try:
+        return Config.load(project)
+    except Exception:  # noqa: BLE001 - a broken config file must not stop a running daemon
+        return cfg
+
+
+def _standalone(cmd: list[str]) -> list[str]:
+    """A copy of `cmd` that runs `opencode run --standalone`.
+
+    Without it, `opencode run` hands its tool calls to opencode's shared background
+    service, which runs outside bwrap; `--standalone` gives the job a private server
+    inside the sandbox. A `--server` command already points at its own server.
+    """
+    out = list(cmd)
+    if "--standalone" in out or "--server" in out:
+        return out
+    try:
+        index = out.index("run")
+    except ValueError:
+        return out
+    out.insert(index + 1, "--standalone")
+    return out
+
+
 def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
     backend = job.get("backend") or infer_backend(job["model"])
     cmd = backends.command(job, cfg)
     # A task with its own worktree runs the backend there; its job dict names the directory.
     workdir = Path(job["cwd"]) if job.get("cwd") else project
+    # The setting may have changed on disk since the daemon loaded its config, so read it
+    # fresh for this job; the rest of the job still runs with the daemon's config.
+    sandbox_cfg = _current_config(project, cfg)
+    # The commit job runs repository hooks and is already restricted by its permissions,
+    # so it is not sandboxed.
+    if sandbox_cfg.worker_sandbox == "on" and job.get("phase") != "commit":
+        if backend == "claude":
+            cmd = backends.with_settings(
+                cmd, {"sandbox": sandbox.claude_sandbox(project, workdir, sandbox_cfg)})
+        else:
+            # The background service would run this job's tools outside the sandbox.
+            cmd = sandbox.bwrap_argv(
+                _standalone(cmd), project=project, workdir=workdir,
+                task_id=str(job.get("task") or ""), phase=str(job.get("phase") or ""),
+                cfg=sandbox_cfg)
     env = gitutil.git_env(project)
     if job.get("cwd"):
         # The Claude guard hook decides what a worker may edit from AAAGENT_PROJECT.
@@ -593,6 +651,23 @@ def _restart_if_code_changed(started_with: float, tag: str, last_check: list) ->
         print(f"{tag} could not restart: {exc}", flush=True)
 
 
+def _project_gone(project: Path, last: list) -> bool:
+    """Whether the project's .aaagent folder has disappeared.
+
+    Checked at most once every project_check_seconds(); `last[0]` holds the monotonic time
+    of the last check, so a missing folder is noticed within a few polls. A folder that
+    cannot be read counts as gone (the daemon has nothing left to do).
+    """
+    now = time.monotonic()
+    if now - last[0] < project_check_seconds():
+        return False
+    last[0] = now
+    try:
+        return not (project / ".aaagent").is_dir()
+    except OSError:
+        return True
+
+
 def _serve_pool(project: Path, worker: str, cfg: Config, tag: str, n: int,
                 once: bool, quiet_wait: bool, started_with: float,
                 last_check: list) -> int:
@@ -601,6 +676,8 @@ def _serve_pool(project: Path, worker: str, cfg: Config, tag: str, n: int,
     stopping = threading.Event()
     result_lock = threading.Lock()
     waiting_shown = False
+    # When this loop last checked that the project still exists (the 0 marks "check now").
+    project_check = [0.0]
 
     def start(job: dict, claimed_path: Path) -> None:
         prefix = f"  [{str(job.get('task') or '').split('-', 1)[0]}] "
@@ -626,6 +703,9 @@ def _serve_pool(project: Path, worker: str, cfg: Config, tag: str, n: int,
                 start(*claimed)
             if not running:
                 if once:
+                    return 0
+                if _project_gone(project, project_check):
+                    print(f"{tag} the project folder is gone; stopping.", flush=True)
                     return 0
                 _restart_if_code_changed(started_with, tag, last_check)
                 if not waiting_shown and not quiet_wait:
@@ -686,6 +766,8 @@ def serve(project: Path, worker: str, once: bool = False, quiet_wait: bool = Fal
     waiting_shown = False
     started_with = code_fingerprint()
     last_check = [time.monotonic(), None]
+    # When this loop last checked that the project still exists (the 0 marks "check now").
+    project_check = [0.0]
     job = claimed_path = None
     try:
         if n > 1:
@@ -695,6 +777,9 @@ def serve(project: Path, worker: str, once: bool = False, quiet_wait: bool = Fal
             claimed = claim(project, worker)
             if not claimed:
                 if once:
+                    return 0
+                if _project_gone(project, project_check):
+                    print(f"{tag} the project folder is gone; stopping.", flush=True)
                     return 0
                 _restart_if_code_changed(started_with, tag, last_check)
                 if not waiting_shown and not quiet_wait:

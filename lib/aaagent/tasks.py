@@ -32,6 +32,9 @@ FINAL_STATUSES = {"committed", "abandoned"}
 VERDICTS = ("approved", "changes_requested", "plan_problem")
 GLOB_CHARS = "*?["
 
+# Per-thread, per-lock-path depth counts for the re-entrant state lock.
+_state_lock_state = threading.local()
+
 
 class FlowError(Exception):
     """A dispatch that is not allowed in the current task state."""
@@ -269,34 +272,92 @@ class Task:
         return {}
 
     def save(self, state: dict) -> None:
-        tmp = self.state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, indent=2) + "\n")
-        tmp.replace(self.state_file)
+        tmp = self.state_file.with_name(
+            f"state.json.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps(state, indent=2) + "\n")
+            tmp.replace(self.state_file)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    @contextmanager
+    def _state_lock(self):
+        """Serialise a load-modify-save of this task's state across processes and threads.
+
+        `flock` is held on the folder's `state.lock`, and each acquisition opens its own
+        file handle. A thread that already holds the lock re-enters without opening it
+        again (a second open would be a new open file description and would deadlock).
+        """
+        path = self.path / "state.lock"
+        held = getattr(_state_lock_state, "held", None)
+        if held is None:
+            held = _state_lock_state.held = {}
+        depth = held.get(path, 0)
+        if depth:
+            held[path] = depth + 1
+            try:
+                yield
+            finally:
+                held[path] = depth
+            return
+        with path.open("a+") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            held[path] = 1
+            try:
+                yield
+            finally:
+                held[path] = 0
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
     def update(self, **changes) -> dict:
-        state = self.load()
-        state.update(changes)
-        self.save(state)
+        with self._state_lock():
+            state = self.load()
+            state.update(changes)
+            self.save(state)
         return state
 
     def log_event(self, message: str, **fields) -> None:
-        state = self.load()
-        state.setdefault("history", []).append({"at": now(), "event": message, **fields})
-        self.save(state)
+        with self._state_lock():
+            state = self.load()
+            state.setdefault("history", []).append({"at": now(), "event": message, **fields})
+            self.save(state)
+
+    @contextmanager
+    def edit_state(self):
+        """Load the state under the state lock, yield it for changes, then save it."""
+        with self._state_lock():
+            state = self.load()
+            yield state
+            self.save(state)
 
 
 # -- creation and lookup ---------------------------------------------------
+
+@contextmanager
+def _create_lock(project: Path):
+    """Serialise picking a task number and making its folder across processes."""
+    path = agent_dir(project) / "create-task.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
 
 def create(project: Path, name: str) -> Task:
     from . import sessions  # imported here to avoid an import cycle (sessions lists tasks)
 
     base = tasks_dir(project)
     base.mkdir(parents=True, exist_ok=True)
-    nums = [int(m.group(1)) for p in base.iterdir() if (m := re.match(r"(\d+)-", p.name))]
-    task_id = f"{max(nums, default=0) + 1:03d}-{slugify(name)}"
-    task = Task(project, base / task_id)
-    task.path.mkdir()
-    task.logs.mkdir()
+    with _create_lock(project):
+        nums = [int(m.group(1)) for p in base.iterdir() if (m := re.match(r"(\d+)-", p.name))]
+        task_id = f"{max(nums, default=0) + 1:03d}-{slugify(name)}"
+        task = Task(project, base / task_id)
+        task.path.mkdir()
+        task.logs.mkdir()
     template = (TEMPLATES / "plan.md").read_text()
     task.plan.write_text(template.replace("{task_id}", task_id))
     task.save({

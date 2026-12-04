@@ -69,12 +69,15 @@ class DoctorTest(unittest.TestCase):
         project_config_path(self.project).write_text(text)
 
     def doctor(self, help_text: str = HELP, version: str = "opencode v2.2.7",
-               claude: str | None = None) -> tuple[int, str, list[list[str]]]:
+               claude: str | None = None, raise_for: str | None = None,
+               raise_exc: BaseException | None = None) -> tuple[int, str, list[list[str]]]:
         calls: list[list[str]] = []
 
         def fake_run(argv, *args, **kwargs):
             argv = list(argv)
             calls.append(argv)
+            if raise_for is not None and raise_for in argv:
+                raise raise_exc or subprocess.TimeoutExpired(argv, 30)
             stdout = ""
             if "auth" in argv and "list" in argv:
                 stdout = "OpenCode Go\n"
@@ -146,6 +149,29 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertTrue(self.line_with(out, "opencode v2.1.0").strip().startswith("warn"), out)
         self.assertNotIn("newer versions are expected to work", out)
+
+    def test_models_timeout_is_a_failed_check_not_a_crash(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n')
+        code, out, _ = self.doctor(
+            raise_for="models",
+            raise_exc=subprocess.TimeoutExpired(["opencode", "models"], 60))
+        self.assertEqual(code, 1, out)
+        self.assertTrue(self.line_with(out, "planner:").strip().startswith("FAIL"), out)
+        self.assertIn("some checks failed.", out)
+
+    def test_auth_list_oserror_is_a_failed_check_not_a_crash(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n')
+        code, out, _ = self.doctor(raise_for="auth", raise_exc=OSError("cannot run opencode"))
+        self.assertEqual(code, 1, out)
+        self.assertTrue(self.line_with(out, "opencode logged in").strip().startswith("FAIL"), out)
+        self.assertIn("some checks failed.", out)
+
+    def test_worker_without_a_model_is_a_failed_check_not_a_crash(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n[workers.worker1]\nthinking = "high"\n')
+        code, out, _ = self.doctor()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(self.line_with(out, "worker worker1").strip().startswith("FAIL"), out)
+        self.assertIn("some checks failed.", out)
 
 
 if __name__ == "__main__":

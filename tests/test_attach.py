@@ -149,19 +149,22 @@ class AttachTest(unittest.TestCase):
 
     def test_type_into_chat_sends_literal_keys(self):
         attach.chat_pane_file(self.project).write_text("%9\n")
-        ok = mock.Mock(returncode=0, stdout="%9\n", stderr="")
+        ok = mock.Mock(returncode=0,
+                       stdout="%9\t" + str(self.project.resolve()) + "\n", stderr="")
         with mock.patch.object(attach.shutil, "which", return_value="/usr/bin/tmux"), \
                 mock.patch.object(attach.subprocess, "run", return_value=ok) as run:
             self.assertTrue(attach.type_into_chat(self.project, "@.aaagent/attachments/x.png "))
         calls = run.call_args_list
         self.assertEqual(calls[0].args[0],
-                         ["tmux", "display-message", "-p", "-t", "%9", "#{pane_id}"])
+                         ["tmux", "display-message", "-p", "-t", "%9",
+                          "#{pane_id}\t#{@aaagent_project}"])
         self.assertEqual(calls[1].args[0],
                          ["tmux", "send-keys", "-t", "%9", "-l", "@.aaagent/attachments/x.png "])
 
     def test_type_into_chat_stops_when_the_pane_is_gone(self):
         attach.chat_pane_file(self.project).write_text("%9\n")
-        wrong = mock.Mock(returncode=0, stdout="%8\n", stderr="")
+        wrong = mock.Mock(returncode=0,
+                          stdout="%8\t" + str(self.project.resolve()) + "\n", stderr="")
         with mock.patch.object(attach.shutil, "which", return_value="/usr/bin/tmux"), \
                 mock.patch.object(attach.subprocess, "run", return_value=wrong) as run:
             self.assertFalse(attach.type_into_chat(self.project, "@x "))

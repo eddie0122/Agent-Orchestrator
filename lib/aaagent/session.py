@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -20,6 +21,13 @@ from .config import (REVIEWER, ROOT, Config, infer_backend, project_config_path,
 
 AAAGENT_BIN = ROOT / "bin" / "aaagent"
 HOOKS = ROOT / "claude" / "hooks"
+
+# Configuration variables the tmux panes must keep. tmux panes inherit the tmux server's
+# environment, not the launcher's, so a server that was already running would lose these.
+# Only this explicit list: marker variables (AAAGENT_DRIVER, AAAGENT_FOREGROUND, ...) must
+# not leak into the panes.
+FORWARDED_ENV = ("AAAGENT_USER_CONFIG", "AAAGENT_CLAUDE_BIN", "AAAGENT_OPENCODE_BIN",
+                 "AAAGENT_GH", "AAAGENT_FETCH_TIMEOUT", "AAAGENT_POLL_SECONDS", "AAAGENT_BIN")
 
 
 def unfinished_tasks(project: Path, cfg: Config) -> list[str]:
@@ -75,11 +83,13 @@ def _hook(name: str) -> str:
 
 
 def _denied_git(project: Path) -> list[str]:
-    """The git commands the Claude chat may never run."""
+    """The git commands the Claude chat may never run; they match the opencode chat's list."""
     deny = ["git push*", "git commit*", "git reset*"]
     if gitutil.no_git(project):
         # There is no repository to create: aaagent's own history lives in .aaagent/shadow.git.
         deny.append("git init*")
+    # The worker agent denies these too: the chat must not switch branches or discard work.
+    deny += ["git rebase*", "git clean*", "git stash*", "git checkout*", "git switch*"]
     return deny
 
 
@@ -463,6 +473,11 @@ def _exports(project: Path, env: dict, **extra: str) -> str:
     for key in ("GIT_DIR", "GIT_WORK_TREE"):
         if key in env:
             pairs[key] = env[key]
+    # tmux panes inherit the tmux server's environment, not the launcher's; keep aaagent's
+    # configuration variables so a pre-existing server does not lose them.
+    for key in FORWARDED_ENV:
+        if key in env:
+            pairs[key] = env[key]
     pairs.update(extra)
     script = "export " + " ".join(f"{k}={shlex.quote(v)}" for k, v in pairs.items()) + "; "
     if "GIT_DIR" not in env and "GIT_WORK_TREE" not in env:
@@ -471,9 +486,18 @@ def _exports(project: Path, env: dict, **extra: str) -> str:
     return script
 
 
+def tmux_session_name(project: Path) -> str:
+    """The tmux session for a project: its folder name plus a hash of the resolved path.
+
+    Two projects whose folders share a name must not join one tmux session.
+    """
+    return ("aaagent-" + re.sub(r"[^A-Za-z0-9_-]", "-", project.name) + "-"
+            + hashlib.sha1(str(project.resolve()).encode()).hexdigest()[:6])
+
+
 def _launch_tmux(project: Path, claude_cmd: list[str], names: list[str], env: dict) -> int:
     """One window: the chat on the left, the dashboard (`aaagent ui`) on the right."""
-    session = "aaagent-" + re.sub(r"[^A-Za-z0-9_-]", "-", project.name)
+    session = tmux_session_name(project)
     py, aaagent = shlex.quote(sys.executable), shlex.quote(str(AAAGENT_BIN))
 
     inside = bool(os.environ.get("TMUX"))
@@ -494,6 +518,7 @@ def _launch_tmux(project: Path, claude_cmd: list[str], names: list[str], env: di
                "-x", "220", "-y", "50", "-c", str(project), main]
     chat_pane = subprocess.run(["tmux", *new], capture_output=True, text=True, check=True).stdout.strip()
     attach.chat_pane_file(project).write_text(chat_pane + "\n")
+    attach.tag_chat_pane(chat_pane, project)
     subprocess.run(["tmux", "set-option", "-w", "-t", chat_pane, "remain-on-exit", "off"],
                    capture_output=True)
     if not inside:
@@ -559,11 +584,8 @@ def restart_pending_chat(project: Path, delay: float = 1.0) -> bool:
     if not isinstance(prompt, str) or not prompt.strip():
         prompt = None
 
-    try:
-        pane = attach.chat_pane_file(project).read_text().strip()
-    except OSError:
-        return False
-    if not pane:
+    pane = attach.owned_chat_pane(project)
+    if pane is None:
         return False
     close = os.environ.get("AAAGENT_TMUX_CLOSE") or "tmux kill-window"
     respawn_chat(project, pane, None, close, first_prompt=prompt)

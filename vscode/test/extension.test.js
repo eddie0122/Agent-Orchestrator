@@ -109,8 +109,17 @@ test("activate() against a real project", async (t) => {
   assert.strictEqual(api.store.data.project, fs.realpathSync(project));
   const workersTree = rec.treeViews["aaagent.workers"].treeDataProvider;
   const tasksTree = rec.treeViews["aaagent.tasks"].treeDataProvider;
-  assert.deepStrictEqual(workersTree.getChildren().map((w) => w.name), ["worker1", "worker2"]);
-  assert.strictEqual(workersTree.getTreeItem(workersTree.getChildren()[0]).description, "stopped · default");
+  const workerNodes = workersTree.getChildren().filter((n) => n.kind !== "sandbox");
+  assert.deepStrictEqual(workerNodes.map((w) => w.name), ["worker1", "worker2"]);
+  assert.strictEqual(workersTree.getTreeItem(workerNodes[0]).description, "stopped · default");
+  // The Sandbox node comes last and is not a worker.
+  const sandboxNode = workersTree.getChildren().at(-1);
+  assert.strictEqual(sandboxNode.kind, "sandbox");
+  const sandboxTreeItem = workersTree.getTreeItem(sandboxNode);
+  assert.strictEqual(sandboxTreeItem.label, "Sandbox");
+  assert.strictEqual(sandboxTreeItem.description, "off");
+  assert.strictEqual(sandboxTreeItem.contextValue, "sandbox");
+  assert.strictEqual(sandboxTreeItem.command.command, "aaagent.selectSandbox");
   assert.deepStrictEqual(tasksTree.getChildren(), []);
   // The `.aaagent/**` refresh watcher, the image-fetch watcher and the new-chat watcher.
   assert.strictEqual(rec.watchers.length, 3);
@@ -376,6 +385,24 @@ test("activate() against a real project", async (t) => {
   assert.strictEqual(api.store.data.flow.max_review_rounds, 5);
   const changedRounds = reviewerTree.getChildren().find((n) => n.kind === "rounds");
   assert.strictEqual(reviewerTree.getTreeItem(changedRounds).description, "max 5 per task");
+
+  // Change Sandbox…: pick On and save to this project only.
+  const sandboxBefore = workersTree.getChildren().find((n) => n.kind === "sandbox");
+  assert.strictEqual(workersTree.getTreeItem(sandboxBefore).description, "off");
+  rec.quickPicks = [
+    (items) => items.find((i) => i.value === "on"),
+    (items) => items.find((i) => i.project === true),
+  ];
+  await rec.commands.get("aaagent.selectSandbox")();
+  assert.match(fs.readFileSync(path.join(project, ".aaagent", "config.toml"), "utf8"),
+    /sandbox = "on"/);
+  // With bwrap missing the CLI prints a warning instead of the info message; accept either.
+  assert.ok(rec.messages.some(([lvl, m]) => (lvl === "info" || lvl === "warning")
+    && /sandbox \(workers and reviewer\): on/.test(m)), JSON.stringify(rec.messages.slice(-5)));
+  await api.refresh();
+  assert.strictEqual(api.store.data.sandbox.mode, "on");
+  const sandboxAfter = workersTree.getChildren().find((n) => n.kind === "sandbox");
+  assert.match(workersTree.getTreeItem(sandboxAfter).description, /^on/);
 
   // Change Reviewer Thinking… targets the reviewer, not the planner.
   rec.quickPicks = [
@@ -850,7 +877,7 @@ test("a quiet worker's warning icon reaches the Workers tree", () => {
       elapsed: 200, quiet: 200, steps: 3, tokens: { input: 100, output: 10 },
       last_action: "edit lib/foo.py", max_rounds: 3 } };
   const tree = new WorkersProvider({ data: { workers: [w] } });
-  const children = tree.getChildren();
+  const children = tree.getChildren().filter((n) => n.kind !== "sandbox");
   assert.strictEqual(children.length, 1, "a running worker still has no children");
   const item = tree.getTreeItem(children[0]);
   assert.strictEqual(item.iconPath.id, "warning");

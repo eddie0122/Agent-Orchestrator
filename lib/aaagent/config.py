@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -46,6 +47,10 @@ PLANNER_MODEL_ALIASES = ("planner", "orchestrator", "chat")
 # range is what the setters accept. Bad values fall back to the default (3).
 MIN_REVIEW_ROUNDS = 1
 MAX_REVIEW_ROUNDS = 50
+
+
+class ConfigError(Exception):
+    """A configuration problem the user must fix; shown without a traceback."""
 
 
 def infer_backend(model: str) -> str:
@@ -200,7 +205,13 @@ class Config:
         workers = self.data.get("workers", {})
         if name not in workers or not isinstance(workers[name], dict):
             raise KeyError(f"unknown worker '{name}' (configured: {', '.join(self.worker_names())})")
-        return workers[name]["model"]
+        model = workers[name].get("model")
+        if not isinstance(model, str) or not model.strip():
+            raise ConfigError(
+                f"worker '{name}' has no model: set `model = \"...\"` under [workers.{name}] "
+                f"in {user_config_path()} or .aaagent/config.toml, or run "
+                f"`aaagent model {name} <model>`")
+        return model
 
     def worker_thinking(self, name: str) -> str:
         if name == REVIEWER:
@@ -251,6 +262,47 @@ class Config:
     @property
     def review_agent(self) -> str:
         return self.data["workers"].get("review_agent", "aaagent-reviewer")
+
+    # -- sandbox -----------------------------------------------------------
+    def _worker_settings(self) -> dict:
+        """The settings (non-table entries) of `[workers]`; {} when it is missing or bad."""
+        workers = self.data.get("workers")
+        return workers if isinstance(workers, dict) else {}
+
+    @staticmethod
+    def _string_list(value: object, default: list[str]) -> list[str]:
+        """A TOML string/list as a list of strings; a missing value gives `default`."""
+        if value is None:
+            return list(default)
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, (list, tuple)):
+            return [item for item in value if isinstance(item, str)]
+        return []
+
+    @property
+    def worker_sandbox(self) -> str:
+        """`"on"` or `"off"`: whether worker jobs run in an OS sandbox (default off)."""
+        value = self._worker_settings().get("sandbox", "off")
+        text = str(value).strip().lower()
+        return "on" if text in ("on", "true") else "off"
+
+    @property
+    def sandbox_writable(self) -> list[str]:
+        """Extra paths (besides the work tree) a sandboxed worker may write."""
+        return self._string_list(self._worker_settings().get("sandbox_writable"),
+                                 ["~/.cache", "~/.npm"])
+
+    @property
+    def sandbox_hide(self) -> list[str]:
+        """Top-level file patterns masked read-only or from reads (secrets by default)."""
+        return self._string_list(self._worker_settings().get("sandbox_hide"),
+                                 [".env", ".env.*"])
+
+    @property
+    def sandbox_allowed_domains(self) -> list[str]:
+        """Domains a sandboxed worker may reach; empty means none."""
+        return self._string_list(self._worker_settings().get("sandbox_allowed_domains"), [])
 
     # -- flow --------------------------------------------------------------
     @property
@@ -307,11 +359,28 @@ class Config:
 
     @property
     def fallback_after_failed_reviews(self) -> int:
-        return int(self.flow.get("fallback_after_failed_reviews", 2))
+        value = self.flow.get("fallback_after_failed_reviews", 2)
+        # Floats and booleans are not whole numbers; only a limit >= 1 makes sense.
+        if isinstance(value, (bool, float)):
+            return 2
+        try:
+            n = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return 2
+        return n if n >= 1 else 2
 
     @property
     def job_timeout_seconds(self) -> float:
-        return float(self.flow.get("job_timeout_minutes", 30)) * 60
+        value = self.flow.get("job_timeout_minutes", 30)
+        if isinstance(value, bool):
+            return 30 * 60
+        try:
+            minutes = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return 30 * 60
+        if not math.isfinite(minutes) or minutes <= 0:
+            return 30 * 60
+        return minutes * 60
 
     # -- orchestrator ------------------------------------------------------
     @property
@@ -553,18 +622,13 @@ def _migrate_task_states(project: Path) -> list[str]:
 
     notes: list[str] = []
     renamed: set[str] = set()
-    for task in tasks_mod.all_tasks(project):
-        try:
-            state = task.load()
-        except (OSError, json.JSONDecodeError):
-            continue
-        if state.get("status") in tasks_mod.FINAL_STATUSES:
-            continue
+
+    def rename_workers(state: dict, record: set[str]) -> bool:
         changed = False
         old_worker = state.get("worker")
         if old_worker in LEGACY_WORKER_NAMES:
             state["worker"] = LEGACY_WORKER_NAMES[old_worker]
-            renamed.add(old_worker)
+            record.add(old_worker)
             changed = True
         sessions = state.get("sessions")
         if isinstance(sessions, dict):
@@ -572,10 +636,24 @@ def _migrate_task_states(project: Path) -> list[str]:
                 base = key.split(":", 1)[0]
                 if base in LEGACY_WORKER_NAMES:
                     sessions[LEGACY_WORKER_NAMES[base] + key[len(base):]] = sessions.pop(key)
-                    renamed.add(base)
+                    record.add(base)
                     changed = True
-        if changed:
-            task.save(state)
+        return changed
+
+    for task in tasks_mod.all_tasks(project):
+        try:
+            state = task.load()
+        except (OSError, json.JSONDecodeError):
+            continue
+        if state.get("status") in tasks_mod.FINAL_STATUSES:
+            continue
+        if not rename_workers(state, set()):
+            continue
+        try:
+            with task.edit_state() as state:
+                rename_workers(state, renamed)
+        except (OSError, json.JSONDecodeError):
+            continue
     if renamed:
         notes.append("aaagent: renamed worker "
                      + ", ".join(f"{old} → {LEGACY_WORKER_NAMES[old]}" for old in sorted(renamed))

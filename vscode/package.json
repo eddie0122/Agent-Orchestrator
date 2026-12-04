@@ -99,6 +99,7 @@
       { "command": "aaagent.changeWorkerThinking", "title": "Change Thinking Level…", "category": "aaagent", "icon": "$(lightbulb)" },
       { "command": "aaagent.selectReviewer", "title": "Change Reviewer…", "category": "aaagent", "icon": "$(eye)" },
       { "command": "aaagent.selectReviewRounds", "title": "Change Review Rounds…", "category": "aaagent", "icon": "$(history)" },
+      { "command": "aaagent.selectSandbox", "title": "Change Sandbox…", "category": "aaagent", "icon": "$(shield)" },
       { "command": "aaagent.selectBranchMode", "title": "Select Git Branch Mode…", "category": "aaagent", "icon": "$(git-branch)" },
       { "command": "aaagent.changeReviewerThinking", "title": "Change Reviewer Thinking Level…", "category": "aaagent", "icon": "$(lightbulb)" },
       { "command": "aaagent.showReviewer", "title": "Show Reviewer Output", "category": "aaagent", "icon": "$(terminal)" },
@@ -147,7 +148,8 @@
         { "command": "aaagent.selectModel", "when": "view == aaagent.workers", "group": "1_more@1" },
         { "command": "aaagent.selectThinking", "when": "view == aaagent.workers", "group": "1_more@2" },
         { "command": "aaagent.doctor", "when": "view == aaagent.workers", "group": "1_more@3" },
-        { "command": "aaagent.openConfig", "when": "view == aaagent.workers", "group": "1_more@4" }
+        { "command": "aaagent.openConfig", "when": "view == aaagent.workers", "group": "1_more@4" },
+        { "command": "aaagent.selectSandbox", "when": "view == aaagent.workers", "group": "1_more@5" }
       ],
       "view/item/context": [
         { "command": "aaagent.openSession", "when": "view == aaagent.sessions && viewItem == session.available", "group": "inline@1" },
@@ -166,6 +168,7 @@
         { "command": "aaagent.changeReviewerThinking", "when": "view == aaagent.reviewer && viewItem =~ /^reviewer\\.model/", "group": "1_manage@1" },
         { "command": "aaagent.stopReviewer", "when": "view == aaagent.reviewer && viewItem =~ /^reviewer\\.model\\.(idle|running)$/", "group": "2_manage@1" },
         { "command": "aaagent.selectReviewRounds", "when": "view == aaagent.reviewer && viewItem == reviewRounds", "group": "inline@1" },
+        { "command": "aaagent.selectSandbox", "when": "view == aaagent.workers && viewItem == sandbox", "group": "inline@1" },
         { "command": "aaagent.showWorker", "when": "view == aaagent.workers && viewItem =~ /^worker\\./", "group": "inline@1" },
         { "command": "aaagent.stopWorker", "when": "view == aaagent.workers && viewItem =~ /^worker\\.(idle|running)(\\.|$)/", "group": "inline@2" },
         { "command": "aaagent.changeWorkerModel", "when": "view == aaagent.workers && viewItem =~ /^worker\\./", "group": "1_manage@1" },
