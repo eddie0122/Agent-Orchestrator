@@ -17,12 +17,15 @@ Files, inside `.aaagent/`:
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import gitutil, tasks
@@ -59,6 +62,46 @@ def batches_dir(project: Path) -> Path:
 def new_chat_pending_file(project: Path) -> Path:
     """The marker that asks for a fresh chat after a `pr-auto` pull request."""
     return tasks.agent_dir(project) / "new-chat-pending.json"
+
+
+def pr_lock_file(project: Path) -> Path:
+    """The lock that keeps two `aaagent pr` / `aaagent branch-done` runs apart."""
+    return tasks.agent_dir(project) / "pr.lock"
+
+
+_pr_lock_state = threading.local()
+
+
+@contextmanager
+def pr_lock(project: Path):
+    """Serialise `aaagent pr` and `aaagent branch-done`: `flock` across processes.
+
+    Re-entrant in one thread (because `retry_pr` calls `finish`). Unlike a blocking lock, a
+    second run is refused at once: waiting forever would hide the conflict from the user.
+    """
+    depth = getattr(_pr_lock_state, "depth", 0)
+    if depth:
+        _pr_lock_state.depth = depth + 1
+        try:
+            yield
+        finally:
+            _pr_lock_state.depth = depth
+        return
+    path = pr_lock_file(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise tasks.FlowError(
+                "another `aaagent pr` or `aaagent branch-done` is already running for this "
+                "project; wait for it to finish") from None
+        _pr_lock_state.depth = 1
+        try:
+            yield
+        finally:
+            _pr_lock_state.depth = 0
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def _load_json(path: Path) -> dict | None:
@@ -468,28 +511,29 @@ def finish(project: Path, cfg: Config, push: bool) -> list[str]:
     if cfg.branch_mode == "none":
         raise tasks.FlowError("this project runs without git (branch_mode = none): there is no "
                               "branch or pull request")
-    _integration_gate(project, cfg)
-    with tasks.active_lock(project):
-        batch = open_batch(project)
-        if not batch:
-            raise tasks.FlowError("no open branch to finish")
-        branch = str(batch.get("branch") or "")
-        active = tasks.active_tasks(project)
-        if active:
-            raise tasks.FlowError(
-                f"tasks are still active on {branch}: {', '.join(active)}; wait for them to be "
-                f"committed or abandon them first")
-        commits = _commits_since(project, str(batch.get("start_head") or ""))
-        path, record = _close_record(project, batch, commits)
-    if push and commits:
-        lines = open_pr(project, record)  # outside the lock: it may talk to the network
-    elif push:
-        lines = [f"branch {branch} has no commits; no pull request opened"]
-    else:
-        lines = [f"branch {branch} finished ({len(commits)} commit(s)); not pushed"]
-    lines += _switch_back(project, record)
-    _save_json(path, record)
-    return lines
+    with pr_lock(project):
+        _integration_gate(project, cfg)
+        with tasks.active_lock(project):
+            batch = open_batch(project)
+            if not batch:
+                raise tasks.FlowError("no open branch to finish")
+            branch = str(batch.get("branch") or "")
+            active = tasks.active_tasks(project)
+            if active:
+                raise tasks.FlowError(
+                    f"tasks are still active on {branch}: {', '.join(active)}; wait for them to "
+                    f"be committed or abandon them first")
+            commits = _commits_since(project, str(batch.get("start_head") or ""))
+            path, record = _close_record(project, batch, commits)
+        if push and commits:
+            lines = open_pr(project, record)  # outside the lock: it may talk to the network
+        elif push:
+            lines = [f"branch {branch} has no commits; no pull request opened"]
+        else:
+            lines = [f"branch {branch} finished ({len(commits)} commit(s)); not pushed"]
+        lines += _switch_back(project, record)
+        _save_json(path, record)
+        return lines
 
 
 def _tracked_changes(project: Path) -> list[str]:
@@ -581,7 +625,12 @@ def open_pr(project: Path, record: dict) -> list[str]:
     record["pr_error"] = None
 
     def push_failed(detail: str) -> list[str]:
-        return [f"could not push {branch} to origin: {detail}", "run `aaagent pr` to retry"]
+        return [
+            f"could not push {branch} to origin: {detail}",
+            f"the branch is closed but not pushed: its commits stay on {branch}, and new "
+            f"tasks start from {base} without them until it is pushed",
+            "run `aaagent pr` to retry",
+        ]
 
     try:
         push_env = {**_pr_env(), **gitutil.git_env(project),
@@ -683,35 +732,37 @@ def retry_pr(project: Path, cfg: Config) -> list[str]:
     if cfg.branch_mode == "none":
         raise tasks.FlowError("this project runs without git (branch_mode = none): there is no "
                               "branch or pull request")
-    if open_batch(project) is not None:
-        lines = finish(project, cfg, push=True)
-        if cfg.branch_mode == "pr-auto":
-            request_new_chat(project, last_closed(project) or {}, lines)
-            try:
-                from . import chat_idle
-                chat_idle.start_watcher(project)
-            except Exception:  # noqa: BLE001 - a watcher problem must never break `aaagent pr`
-                pass
-            lines += [
-                "This chat is replaced by a new one after your reply (in aaagent's tmux "
-                "layout and in VSCode); the new chat opens with a summary of this pull request.",
-                "Give the user a short final report now: the pull request link and what it "
-                "contains.",
-            ]
+    with pr_lock(project):
+        if open_batch(project) is not None:
+            lines = finish(project, cfg, push=True)
+            if cfg.branch_mode == "pr-auto":
+                request_new_chat(project, last_closed(project) or {}, lines)
+                try:
+                    from . import chat_idle
+                    chat_idle.start_watcher(project)
+                except Exception:  # noqa: BLE001 - a watcher problem must never break `aaagent pr`
+                    pass
+                lines += [
+                    "This chat is replaced by a new one after your reply (in aaagent's tmux "
+                    "layout and in VSCode); the new chat opens with a summary of this pull "
+                    "request.",
+                    "Give the user a short final report now: the pull request link and what it "
+                    "contains.",
+                ]
+            return lines
+        with tasks.active_lock(project):
+            files = _closed_files(project)
+            if not files:
+                return ["no finished branch to open a pull request for"]
+            path = files[-1]
+            record = _load_json(path)
+            if record is None:
+                return ["no finished branch to open a pull request for"]
+            if record.get("pr_url"):
+                return [f"pull request: {record['pr_url']}"]
+        lines = open_pr(project, record)  # outside the lock: it may talk to the network
+        _save_json(path, record)
         return lines
-    with tasks.active_lock(project):
-        files = _closed_files(project)
-        if not files:
-            return ["no finished branch to open a pull request for"]
-        path = files[-1]
-        record = _load_json(path)
-        if record is None:
-            return ["no finished branch to open a pull request for"]
-        if record.get("pr_url"):
-            return [f"pull request: {record['pr_url']}"]
-    lines = open_pr(project, record)  # outside the lock: it may talk to the network
-    _save_json(path, record)
-    return lines
 
 
 # -- status --------------------------------------------------------------------
