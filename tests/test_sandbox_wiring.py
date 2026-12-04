@@ -92,6 +92,12 @@ class RunJobSandboxTest(unittest.TestCase):
     def config(self, sandbox_value: str) -> Config:
         return Config({"workers": {"sandbox": sandbox_value}, "flow": {}})
 
+    def write_config(self, sandbox_value: str) -> None:
+        """Write the whole project config: the tests start from a project without one."""
+        path = project_config_path(self.project)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'[workers]\nsandbox = "{sandbox_value}"\n')
+
     def job(self, **over) -> dict:
         base = {
             "id": "job-1", "worker": "worker1", "task": "079-sandbox", "phase": "implement",
@@ -101,7 +107,11 @@ class RunJobSandboxTest(unittest.TestCase):
         base.update(over)
         return base
 
-    def run_job(self, job: dict, cfg: Config, which="/usr/bin/bwrap") -> list[str]:
+    def run_job(self, job: dict, cfg: Config, which="/usr/bin/bwrap",
+                disk_sandbox: str | None = None) -> list[str]:
+        # run_job reads the sandbox setting from disk; by default that matches `cfg`, and the
+        # tests that exercise a change pass what the file says instead.
+        self.write_config(disk_sandbox if disk_sandbox is not None else cfg.worker_sandbox)
         captured: dict[str, list[str]] = {}
 
         def fake_popen(argv, *args, **kwargs):
@@ -146,6 +156,30 @@ class RunJobSandboxTest(unittest.TestCase):
         argv = self.run_job(job, cfg)
         self.assertEqual(argv, backends.command(job, cfg))
 
+    def test_daemon_applies_sandbox_turned_on_on_disk(self):
+        job = self.job()
+        old_cfg = Config.load(self.project)  # loaded while the project config did not exist
+        argv = self.run_job(job, old_cfg, disk_sandbox="on")
+        self.assertEqual(argv[0], "/usr/bin/bwrap")
+
+    def test_daemon_applies_sandbox_turned_off_on_disk(self):
+        job = self.job()
+        self.write_config("on")
+        old_cfg = Config.load(self.project)
+        argv = self.run_job(job, old_cfg, disk_sandbox="off")
+        self.assertEqual(argv, backends.command(job, old_cfg))
+
+    def test_unreadable_config_falls_back_to_the_loaded_one(self):
+        job = self.job()
+        cfg = self.config("on")
+        # Patch the name worker.py looks up, not Config.load itself: gitutil also loads the
+        # config and other modules must keep working.
+        broken = mock.Mock()
+        broken.load.side_effect = OSError("broken")
+        with mock.patch.object(worker, "Config", broken):
+            argv = self.run_job(job, cfg, disk_sandbox="off")
+        self.assertEqual(argv[0], "/usr/bin/bwrap")
+
     def test_missing_bwrap_raises(self):
         job = self.job()
         cfg = self.config("on")
@@ -156,6 +190,7 @@ class RunJobSandboxTest(unittest.TestCase):
     def test_caller_turns_a_missing_bwrap_into_a_job_error(self):
         job = self.job()
         cfg = self.config("on")
+        self.write_config("on")
         claimed = self.project / ".aaagent" / "queue" / "worker1" / "job-1.running.json"
         with mock.patch.object(sandbox.shutil, "which", return_value=None):
             result = worker._run_claimed(self.project, cfg, "worker1", job, claimed,

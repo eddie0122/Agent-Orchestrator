@@ -319,22 +319,36 @@ def clean(line: str) -> str:
     return action[:160]
 
 
+def _current_config(project: Path, cfg: Config) -> Config:
+    """The config as it is on disk now; `cfg` when it cannot be read.
+
+    A daemon loads its config once, but sandbox settings must apply from the next job on.
+    """
+    try:
+        return Config.load(project)
+    except Exception:  # noqa: BLE001 - a broken config file must not stop a running daemon
+        return cfg
+
+
 def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
     backend = job.get("backend") or infer_backend(job["model"])
     cmd = backends.command(job, cfg)
     # A task with its own worktree runs the backend there; its job dict names the directory.
     workdir = Path(job["cwd"]) if job.get("cwd") else project
+    # The setting may have changed on disk since the daemon loaded its config, so read it
+    # fresh for this job; the rest of the job still runs with the daemon's config.
+    sandbox_cfg = _current_config(project, cfg)
     # The commit job runs repository hooks and is already restricted by its permissions,
     # so it is not sandboxed.
-    if cfg.worker_sandbox == "on" and job.get("phase") != "commit":
+    if sandbox_cfg.worker_sandbox == "on" and job.get("phase") != "commit":
         if backend == "claude":
             cmd = backends.with_settings(
-                cmd, {"sandbox": sandbox.claude_sandbox(project, workdir, cfg)})
+                cmd, {"sandbox": sandbox.claude_sandbox(project, workdir, sandbox_cfg)})
         else:
             cmd = sandbox.bwrap_argv(
                 cmd, project=project, workdir=workdir,
                 task_id=str(job.get("task") or ""), phase=str(job.get("phase") or ""),
-                cfg=cfg)
+                cfg=sandbox_cfg)
     env = gitutil.git_env(project)
     if job.get("cwd"):
         # The Claude guard hook decides what a worker may edit from AAAGENT_PROJECT.
