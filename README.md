@@ -397,9 +397,10 @@ Code enforces these; they are not just prompt instructions:
 - **Parallel tasks only with disjoint `files:`.** Several tasks may be active in one working tree, but only when every plan declares the files it may change and those lists do not overlap; anything else keeps the working tree to one task. With `[parallel] isolation = "worktree"` each task also gets its own git worktree, and its commit is applied to the branch only after approval.
 - **Your own uncommitted changes stay out of the commit.** Files that were already modified when a task started are listed and excluded from its commit.
 - **Integration check before a pull request.** With `[integration] command` set, `aaagent pr` and `aaagent branch-done` refuse while it fails for the current commit.
+- **Optional OS sandbox.** With `[workers] sandbox = "on"`, workers run inside a sandbox: writes go only to the task's worktree, its git folder and the configured caches (`sandbox_writable`); `plan.md`, reviews, `.aaagent/config.toml` and `lessons.md` are read-only; `.env` files are hidden. opencode workers keep network access; Claude workers' Bash reaches only `sandbox_allowed_domains`. Hiding `.env` conflicts with `[parallel] links` that include `.env`, so set `sandbox_hide = []` if the tests need it. The commit job is not sandboxed. It needs `sudo apt-get install bubblewrap socat`.
 - **Escalation:** a failed implement/fix job is retried once on the fallback worker; a failed review is retried once on the reviewer itself, then the round goes back to the planner. After `fallback_after_failed_reviews` rejected reviews in a row (default 2) the task moves to the fallback worker. After `max_review_rounds` rounds without approval (default 3; change it with `aaagent review-rounds`) Opus stops and asks you. A reviewer that finds the plan itself wrong (`plan_problem`) stops the loop instead: the planner revises `plan.md`, the next dispatch is a fix round on the same worker, and plan_problem rounds do not count toward the fallback worker.
 
-These are permission rules, not a sandbox. Workers run as your user, so treat this like giving a junior developer a shell on the machine.
+Without the sandbox these are permission rules, not a sandbox. Workers run as your user, so treat this like giving a junior developer a shell on the machine.
 
 ## Configuration
 
@@ -415,6 +416,10 @@ extra_args = []                   # Claude Code only: any other claude arguments
 [workers]
 opencode_bin = ""                 # path to opencode; empty = on PATH
 claude_bin = ""                   # path to claude for Claude workers; empty = the chat's
+sandbox = "off"                   # "on" = an OS sandbox for worker jobs (opencode: bubblewrap; Claude: Claude Code's sandbox)
+sandbox_writable = ["~/.cache", "~/.npm"]   # extra dirs a sandboxed worker may write
+sandbox_hide = [".env", ".env.*"]           # project files a sandboxed worker cannot read (.env.example stays)
+sandbox_allowed_domains = []                # hosts Claude workers' Bash may reach
 
 [workers.worker1]
 model = "opencode-go/deepseek-v4-pro"   # swap a model

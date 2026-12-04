@@ -23,6 +23,14 @@ claude_bin = ""
 implement_agent = "aaagent-worker"
 commit_agent = "aaagent-committer"
 review_agent = "aaagent-reviewer"
+# Opt-in OS sandbox for worker jobs (not the commit job). "on" = opencode workers run inside
+# bubblewrap (writes only to the task's folder, its git dir and the dirs below; .env files hidden;
+# network stays on) and Claude workers get Claude Code's sandbox (same files; Bash network only to
+# sandbox_allowed_domains). Needs `sudo apt-get install bubblewrap socat`; check with `aaagent doctor`.
+sandbox = "off"
+sandbox_writable = ["~/.cache", "~/.npm"]   # extra writable dirs (caches your tests need)
+sandbox_hide = [".env", ".env.*"]           # project files workers cannot read (.env.example stays)
+sandbox_allowed_domains = []                # hosts Claude workers' Bash may reach
 
 # Workers are generic slots: worker1, worker2, worker3, …, and any of them may run any
 # model. The two tables below are only a starting set, used while neither the user config

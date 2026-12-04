@@ -118,6 +118,24 @@ def claude_settings(phase: str) -> dict:
     return {"permissions": permissions, "hooks": {"PreToolUse": [guard]}}
 
 
+def with_settings(cmd: list[str], extra: dict) -> list[str]:
+    """A copy of `cmd` with `extra` merged into its `--settings` JSON.
+
+    With no `--settings` the pair is inserted before the last argument (the prompt).
+    """
+    out = list(cmd)
+    if "--settings" in out:
+        index = out.index("--settings")
+        try:
+            old = json.loads(out[index + 1])
+        except (IndexError, json.JSONDecodeError):
+            old = {}
+        out[index + 1] = json.dumps({**old, **extra})
+    else:
+        out[-1:-1] = ["--settings", json.dumps(extra)]
+    return out
+
+
 # -- the command ---------------------------------------------------------------
 
 def command(job: dict, cfg: Config) -> list[str]:

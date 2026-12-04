@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import backends, gitutil
+from . import backends, gitutil, sandbox
 from .backends import BOLD, DIM, GREEN, RED, RESET, color_enabled, paint
 from .config import REVIEWER, Config, infer_backend
 
@@ -324,6 +324,17 @@ def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
     cmd = backends.command(job, cfg)
     # A task with its own worktree runs the backend there; its job dict names the directory.
     workdir = Path(job["cwd"]) if job.get("cwd") else project
+    # The commit job runs repository hooks and is already restricted by its permissions,
+    # so it is not sandboxed.
+    if cfg.worker_sandbox == "on" and job.get("phase") != "commit":
+        if backend == "claude":
+            cmd = backends.with_settings(
+                cmd, {"sandbox": sandbox.claude_sandbox(project, workdir, cfg)})
+        else:
+            cmd = sandbox.bwrap_argv(
+                cmd, project=project, workdir=workdir,
+                task_id=str(job.get("task") or ""), phase=str(job.get("phase") or ""),
+                cfg=cfg)
     env = gitutil.git_env(project)
     if job.get("cwd"):
         # The Claude guard hook decides what a worker may edit from AAAGENT_PROJECT.

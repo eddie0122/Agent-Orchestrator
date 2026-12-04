@@ -717,6 +717,15 @@ def _run_quiet(argv: list[str], timeout: float) -> str:
         return ""
 
 
+def _run_ok(argv: list[str], timeout: float) -> bool:
+    """Whether a short probe exits 0; False when it times out or cannot run."""
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def cmd_doctor(args) -> int:
     root = gitutil.find_project(Path.cwd())
     cfg = Config.load(root)
@@ -813,6 +822,31 @@ def cmd_doctor(args) -> int:
         login_ok = _check(bool(st.get("loggedIn")), f"claude logged in ({st.get('authMethod', '?')})",
                           f"run: {claude} auth login", optional=not claude_needed)
         good &= login_ok or not claude_needed
+    if cfg.worker_sandbox == "on":
+        bwrap = shutil.which("bwrap")
+        good &= _check(bool(bwrap), "bwrap (worker sandbox)", "sudo apt-get install bubblewrap")
+        if bwrap:
+            good &= _check(
+                _run_ok([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                         "true"], 10),
+                "bwrap can create a sandbox",
+                "unprivileged user namespaces may be disabled "
+                "(sysctl kernel.unprivileged_userns_clone=1) or blocked by AppArmor")
+        claude_workers = False
+        try:
+            claude_workers = (not cfg.reviewer_is_planner
+                              and cfg.reviewer_backend == "claude")
+        except ConfigError:
+            claude_workers = False
+        if not claude_workers:
+            try:
+                claude_workers = any(cfg.worker_backend(name) == "claude"
+                                     for name in cfg.worker_names())
+            except ConfigError:
+                claude_workers = False
+        if claude_workers:
+            good &= _check(bool(shutil.which("socat")), "socat (Claude Code sandbox)",
+                           "sudo apt-get install socat")
     has_tmux = bool(shutil.which("tmux"))
     _check(has_tmux, "tmux (optional: shows workers in side panes)", "sudo apt-get install tmux", optional=True)
     print(f"  info  user config: {USER_CONFIG}{'' if USER_CONFIG.is_file() else ' (not created; defaults in use)'}")
