@@ -15,6 +15,8 @@ from .tasks import FlowError, Step, Task
 PROMPTS = ROOT / "prompts"
 HEARTBEAT_SECONDS = 300
 LESSONS_LIMIT = 6000
+REPORT_STATUSES = ("done", "partial", "blocked")
+MAX_SUBJECT = 72
 
 
 def _fill(template: str, values: dict) -> str:
@@ -232,7 +234,7 @@ def commit_message(task: Task) -> tuple[str, str] | None:
     if not lines:
         return None
     subject = lines[0].strip().strip("`\"'").strip()
-    if not subject or len(subject) > 100:
+    if not subject or len(subject) > MAX_SUBJECT:
         return None
     body = "\n".join(lines[1:]).strip()
     trailer = str(Config.load(task.project).data.get("git", {}).get("commit_trailer", "") or "")
@@ -761,6 +763,18 @@ def wait(project: Path, ref: str) -> int:
             return 0 if task.load().get("status") != "failed" else 1
 
 
+def _report_error(task: Task, rnd: int) -> str | None:
+    """Why an implement/fix round has no usable report, or None when it has one."""
+    report = task.report(rnd)
+    if not report.is_file():
+        return f"worker finished without writing {task.rel(report)}"
+    status = tasks.frontmatter(report).get("status", "").lower()
+    if status not in REPORT_STATUSES:
+        return (f"worker wrote {task.rel(report)} without a valid `status:` "
+                "(done, partial or blocked) in its frontmatter")
+    return None
+
+
 def _finalize(project: Path, task: Task, cfg: Config, job: dict, result: dict) -> dict | None:
     """Record the result. Returns the retry job if one was queued, else None."""
     state = task.load()
@@ -785,8 +799,8 @@ def _finalize(project: Path, task: Task, cfg: Config, job: dict, result: dict) -
                             f"review-{rnd}.md" if phase == "review" else f"report-{rnd}.md")
 
     error = result.get("error") if result.get("status") != "ok" else None
-    if not error and phase in ("implement", "fix") and not task.report(rnd).is_file():
-        error = f"worker finished without writing {task.rel(task.report(rnd))}"
+    if not error and phase in ("implement", "fix"):
+        error = _report_error(task, rnd)
     if not error and phase == "review" and task.verdict(rnd) not in tasks.VERDICTS:
         error = (f"reviewer finished without writing {task.rel(task.review(rnd))} "
                  "with a valid verdict")

@@ -280,7 +280,11 @@ class CommitMessageTest(unittest.TestCase):
         self.assertEqual(self.message("## commit message\nfeat: x\n"), ("feat: x", ""))
 
     def test_a_subject_that_is_too_long_is_refused(self):
-        self.assertIsNone(self.message("## Commit message\n" + "x" * 101 + "\n"))
+        self.assertIsNone(self.message("## Commit message\n" + "x" * 73 + "\n"))
+
+    def test_a_72_character_subject_is_accepted(self):
+        self.assertEqual(self.message("## Commit message\n" + "x" * 72 + "\n"),
+                         ("x" * 72, ""))
 
     def test_a_missing_section_is_refused(self):
         self.assertIsNone(self.message("## Summary\nby worker1\n"))
