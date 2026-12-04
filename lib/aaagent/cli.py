@@ -16,7 +16,8 @@ from pathlib import Path
 from . import (__version__, attach, backends, branching, dispatch, driver, gitutil, killer, models,
                session, sessions, status, tasks, tui, worker, worktrees)
 from .config import (BRANCH_MODES, MAX_REVIEW_ROUNDS, MIN_REVIEW_ROUNDS, ROOT, USER_CONFIG, Config,
-                     migrate_legacy_workers, project_config_path, set_toml_value, user_config_path)
+                     ConfigError, migrate_legacy_workers, project_config_path, set_toml_value,
+                     user_config_path)
 from .tasks import FlowError
 
 COMMANDS = {"start", "ui", "worker", "workers", "new", "dispatch", "wait", "status", "diff", "logs",
@@ -707,6 +708,15 @@ def _opencode_version(text: str) -> tuple[int, int, int] | None:
     return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
+def _run_quiet(argv: list[str], timeout: float) -> str:
+    """stdout of a short opencode probe, or "" when it times out or cannot run."""
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL).stdout or ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
 def cmd_doctor(args) -> int:
     root = gitutil.find_project(Path.cwd())
     cfg = Config.load(root)
@@ -723,22 +733,20 @@ def cmd_doctor(args) -> int:
         good &= _check(bool(oc), f"opencode ({oc or cfg.opencode_bin})", install_hint)
     model_list = []
     if oc:
-        auth = subprocess.run([oc, "auth", "list"], capture_output=True, text=True, timeout=30).stdout
+        auth = _run_quiet([oc, "auth", "list"], 30)
         good &= _check("OpenCode Go" in auth or "opencode" in auth.lower(), "opencode logged in to OpenCode Go",
                        "run: opencode auth login")
-        model_list = subprocess.run([oc, "models"], capture_output=True, text=True, timeout=60).stdout.split()
+        model_list = _run_quiet([oc, "models"], 60).split()
         if opencode_planner:
             planner_model = cfg.planner_model
             good &= _check(planner_model in model_list, f"planner: {planner_model} (opencode)",
                            "check `opencode models` and [orchestrator] model")
-            help_text = subprocess.run([oc, "--help"], capture_output=True, text=True,
-                                       timeout=30, stdin=subprocess.DEVNULL).stdout or ""
+            help_text = _run_quiet([oc, "--help"], 30)
             flags = ("--standalone", "--session", "--prompt")
             good &= _check(all(flag in help_text for flag in flags),
                            "opencode supports the planner chat (--standalone, --session, --prompt)",
                            "update opencode: opencode upgrade")
-            version_text = subprocess.run([oc, "--version"], capture_output=True, text=True,
-                                          timeout=30, stdin=subprocess.DEVNULL).stdout or ""
+            version_text = _run_quiet([oc, "--version"], 30)
             version = _opencode_version(version_text)
             ok = version is not None and version >= (2, 2, 7)
             shown = f"v{'.'.join(map(str, version))}" if version else "version unknown"
@@ -748,27 +756,50 @@ def cmd_doctor(args) -> int:
                 print("  info  opencode planner chat was verified on v2.2.7; "
                       "newer versions are expected to work")
     for name in cfg.worker_names():
-        model = cfg.worker_model(name)
-        if cfg.worker_backend(name) == "claude":
+        try:
+            model = cfg.worker_model(name)
+            backend = cfg.worker_backend(name)
+        except ConfigError as exc:
+            good &= _check(False, f"worker {name}: no model", str(exc))
+            continue
+        if backend == "claude":
             good &= _check(bool(backends.worker_claude(cfg)), f"worker {name}: {model} (claude)",
                            "install Claude Code or set workers.claude_bin")
         elif oc:
             good &= _check(model in model_list, f"worker {name}: {model}", "check `opencode models` and your config")
-    if not cfg.reviewer_is_planner:
-        model = cfg.reviewer_model
-        if cfg.reviewer_backend == "claude":
-            good &= _check(bool(backends.worker_claude(cfg)), f"reviewer: {model} (claude)",
-                           "install Claude Code or set workers.claude_bin")
-        elif oc:
-            good &= _check(model in model_list, f"reviewer: {model}",
-                           "check `opencode models` and your config")
+    try:
+        reviewer_is_planner = cfg.reviewer_is_planner
+    except ConfigError as exc:
+        good &= _check(False, "reviewer: no model", str(exc))
+        reviewer_is_planner = True
+    if not reviewer_is_planner:
+        try:
+            model = cfg.reviewer_model
+            backend = cfg.reviewer_backend
+        except ConfigError as exc:
+            good &= _check(False, "reviewer: no model", str(exc))
+        else:
+            if backend == "claude":
+                good &= _check(bool(backends.worker_claude(cfg)), f"reviewer: {model} (claude)",
+                               "install Claude Code or set workers.claude_bin")
+            elif oc:
+                good &= _check(model in model_list, f"reviewer: {model}",
+                               "check `opencode models` and your config")
     if oc:
         agents_dir = Path.home() / ".config" / "opencode" / "agents"
         for agent in (cfg.implement_agent, cfg.commit_agent, cfg.review_agent):
             good &= _check((agents_dir / f"{agent}.md").is_file(), f"opencode agent {agent}", "re-run install.sh")
-    claude_needed = (cfg.planner_backend == "claude"
-                     or (not cfg.reviewer_is_planner and cfg.reviewer_backend == "claude")
-                     or any(cfg.worker_backend(name) == "claude" for name in cfg.worker_names()))
+    claude_needed = cfg.planner_backend == "claude"
+    if not claude_needed:
+        try:
+            claude_needed = (not cfg.reviewer_is_planner and cfg.reviewer_backend == "claude")
+        except ConfigError:
+            claude_needed = False
+    if not claude_needed:
+        try:
+            claude_needed = any(cfg.worker_backend(name) == "claude" for name in cfg.worker_names())
+        except ConfigError:
+            claude_needed = False
     claude = session.find_claude(cfg)
     claude_ok = _check(bool(claude), f"claude CLI ({claude or 'not found'})", "re-run install.sh",
                        optional=not claude_needed)
@@ -1011,6 +1042,9 @@ def main(argv: list[str] | None = None) -> int:
         _migrate()
     try:
         return args.func(args) or 0
+    except ConfigError as exc:
+        print(f"aaagent: config: {exc}", file=sys.stderr)
+        return 2
     except FlowError as exc:
         print(f"aaagent: {exc}", file=sys.stderr)
         return 2

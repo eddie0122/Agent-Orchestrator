@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -46,6 +47,10 @@ PLANNER_MODEL_ALIASES = ("planner", "orchestrator", "chat")
 # range is what the setters accept. Bad values fall back to the default (3).
 MIN_REVIEW_ROUNDS = 1
 MAX_REVIEW_ROUNDS = 50
+
+
+class ConfigError(Exception):
+    """A configuration problem the user must fix; shown without a traceback."""
 
 
 def infer_backend(model: str) -> str:
@@ -200,7 +205,13 @@ class Config:
         workers = self.data.get("workers", {})
         if name not in workers or not isinstance(workers[name], dict):
             raise KeyError(f"unknown worker '{name}' (configured: {', '.join(self.worker_names())})")
-        return workers[name]["model"]
+        model = workers[name].get("model")
+        if not isinstance(model, str) or not model.strip():
+            raise ConfigError(
+                f"worker '{name}' has no model: set `model = \"...\"` under [workers.{name}] "
+                f"in {user_config_path()} or .aaagent/config.toml, or run "
+                f"`aaagent model {name} <model>`")
+        return model
 
     def worker_thinking(self, name: str) -> str:
         if name == REVIEWER:
@@ -307,11 +318,28 @@ class Config:
 
     @property
     def fallback_after_failed_reviews(self) -> int:
-        return int(self.flow.get("fallback_after_failed_reviews", 2))
+        value = self.flow.get("fallback_after_failed_reviews", 2)
+        # Floats and booleans are not whole numbers; only a limit >= 1 makes sense.
+        if isinstance(value, (bool, float)):
+            return 2
+        try:
+            n = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return 2
+        return n if n >= 1 else 2
 
     @property
     def job_timeout_seconds(self) -> float:
-        return float(self.flow.get("job_timeout_minutes", 30)) * 60
+        value = self.flow.get("job_timeout_minutes", 30)
+        if isinstance(value, bool):
+            return 30 * 60
+        try:
+            minutes = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return 30 * 60
+        if not math.isfinite(minutes) or minutes <= 0:
+            return 30 * 60
+        return minutes * 60
 
     # -- orchestrator ------------------------------------------------------
     @property
