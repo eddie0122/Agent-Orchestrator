@@ -518,6 +518,7 @@ def _launch_tmux(project: Path, claude_cmd: list[str], names: list[str], env: di
                "-x", "220", "-y", "50", "-c", str(project), main]
     chat_pane = subprocess.run(["tmux", *new], capture_output=True, text=True, check=True).stdout.strip()
     attach.chat_pane_file(project).write_text(chat_pane + "\n")
+    attach.tag_chat_pane(chat_pane, project)
     subprocess.run(["tmux", "set-option", "-w", "-t", chat_pane, "remain-on-exit", "off"],
                    capture_output=True)
     if not inside:
@@ -583,11 +584,8 @@ def restart_pending_chat(project: Path, delay: float = 1.0) -> bool:
     if not isinstance(prompt, str) or not prompt.strip():
         prompt = None
 
-    try:
-        pane = attach.chat_pane_file(project).read_text().strip()
-    except OSError:
-        return False
-    if not pane:
+    pane = attach.owned_chat_pane(project)
+    if pane is None:
         return False
     close = os.environ.get("AAAGENT_TMUX_CLOSE") or "tmux kill-window"
     respawn_chat(project, pane, None, close, first_prompt=prompt)

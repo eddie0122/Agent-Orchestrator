@@ -202,6 +202,7 @@ class RestartPendingChatTest(HookTestCase):
     def test_it_respawns_the_chat_on_the_prompt(self):
         self.write_pending()
         with mock.patch.object(session, "find_claude", return_value="/usr/bin/claude"), \
+                mock.patch.object(session.attach, "owned_chat_pane", return_value="%9"), \
                 mock.patch.object(session.subprocess, "run", return_value=self.done) as run:
             self.assertTrue(session.restart_pending_chat(self.project, delay=0))
 
@@ -221,6 +222,7 @@ class RestartPendingChatTest(HookTestCase):
         self.write_pending(prompt="go on")
         os.environ["AAAGENT_TMUX_CLOSE"] = "tmux kill-session -t aaagent-proj"
         with mock.patch.object(session, "find_claude", return_value="/usr/bin/claude"), \
+                mock.patch.object(session.attach, "owned_chat_pane", return_value="%9"), \
                 mock.patch.object(session.subprocess, "run", return_value=self.done):
             self.assertTrue(session.restart_pending_chat(self.project, delay=0))
         text = self.script.read_text()
@@ -230,6 +232,7 @@ class RestartPendingChatTest(HookTestCase):
     def test_an_empty_prompt_starts_the_chat_without_a_message(self):
         self.write_pending(prompt="")
         with mock.patch.object(session, "find_claude", return_value="/usr/bin/claude"), \
+                mock.patch.object(session.attach, "owned_chat_pane", return_value="%9"), \
                 mock.patch.object(session.subprocess, "run", return_value=self.done):
             self.assertTrue(session.restart_pending_chat(self.project, delay=0))
         self.assertEqual(self.command_argv()[-2:], ["-n", "aaagent proj"],
@@ -239,6 +242,7 @@ class RestartPendingChatTest(HookTestCase):
         """Two Stop events inside the delay: the marker is claimed by exactly one of them."""
         self.write_pending()
         with mock.patch.object(session, "find_claude", return_value="/usr/bin/claude"), \
+                mock.patch.object(session.attach, "owned_chat_pane", return_value="%9"), \
                 mock.patch.object(session.subprocess, "run", return_value=self.done) as run:
             self.assertTrue(session.restart_pending_chat(self.project, delay=0))
             self.assertFalse(session.restart_pending_chat(self.project, delay=0))
@@ -259,6 +263,14 @@ class RestartPendingChatTest(HookTestCase):
             self.assertFalse(session.restart_pending_chat(self.project, delay=0))
         respawn.assert_not_called()
         self.assertFalse(self.pending.exists(), "a broken marker must not fire later")
+
+    def test_a_pane_that_is_not_ours_is_not_respawned(self):
+        self.write_pending()
+        with mock.patch.object(session.attach, "owned_chat_pane", return_value=None), \
+                mock.patch.object(session, "respawn_chat") as respawn:
+            self.assertFalse(session.restart_pending_chat(self.project, delay=0))
+        respawn.assert_not_called()
+        self.assertFalse(self.pending.exists(), "the marker is dropped, not left for later")
 
     def test_without_a_chat_pane_nothing_is_restarted(self):
         self.write_pending()

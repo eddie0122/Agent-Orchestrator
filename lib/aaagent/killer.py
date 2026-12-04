@@ -321,14 +321,14 @@ def _tmux(args: list[str]) -> bool:
 
 
 def _chat_window(project: Path) -> str | None:
-    """The tmux window holding the chat pane recorded in `.aaagent/chat-pane`."""
+    """The tmux window holding the chat pane recorded in `.aaagent/chat-pane`.
+
+    None unless the pane is tagged as this project's: a reused pane id may belong elsewhere.
+    """
     if not shutil.which("tmux"):
         return None
-    try:
-        pane = attach.chat_pane_file(project).read_text().strip()
-    except OSError:
-        return None
-    if not pane:
+    pane = attach.owned_chat_pane(project)
+    if pane is None:
         return None
     try:
         done = subprocess.run(["tmux", "display-message", "-p", "-t", pane, "#{window_id}"],

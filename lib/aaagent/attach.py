@@ -20,6 +20,9 @@ from .tasks import FlowError
 IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
                "gif": "image/gif", "webp": "image/webp"}
 MAX_BYTES = 5 * 1024 * 1024
+# The tmux pane option that marks a pane as this project's chat. Pane ids restart from %0
+# when the tmux server restarts, so `.aaagent/chat-pane` alone can point at another project.
+PANE_TAG = "@aaagent_project"
 
 
 def attachments_dir(project: Path) -> Path:
@@ -120,24 +123,61 @@ def chat_pane_file(project: Path) -> Path:
     return project / ".aaagent" / "chat-pane"
 
 
+def tag_chat_pane(pane: str, project: Path) -> bool:
+    """Mark `pane` as this project's chat; False when tmux fails (never raises)."""
+    try:
+        done = subprocess.run(["tmux", "set-option", "-p", "-t", pane, PANE_TAG,
+                               str(project.resolve())],
+                              capture_output=True, text=True, timeout=5,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def owned_chat_pane(project: Path) -> str | None:
+    """The pane in `.aaagent/chat-pane`, but only when its tag names this project.
+
+    A pane id is reused after a tmux server restart, so a stale file may point at another
+    project's pane. None when tmux is missing, the file is empty, or the pane is not ours.
+    """
+    pane_file = chat_pane_file(project)
+    if not shutil.which("tmux") or not pane_file.is_file():
+        return None
+    try:
+        pane = pane_file.read_text().strip()
+    except OSError:
+        return None
+    if not pane:
+        return None
+    try:
+        shown = subprocess.run(
+            ["tmux", "display-message", "-p", "-t", pane,
+             "#{pane_id}\t#{" + PANE_TAG + "}"],
+            capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if shown.returncode != 0:
+        return None
+    parts = shown.stdout.rstrip("\n").split("\t", 1)
+    if len(parts) != 2:
+        return None
+    pane_id, tag = parts
+    return pane if pane_id == pane and tag == str(project.resolve()) else None
+
+
 def type_into_chat(project: Path, text: str) -> bool:
     """Type `text` into the running chat's input, literally and without Enter.
 
     False when there is no chat pane to type into, or tmux fails; never raises.
     """
-    pane_file = chat_pane_file(project)
-    if not shutil.which("tmux") or not pane_file.is_file():
+    pane = owned_chat_pane(project)
+    if pane is None:
         return False
     try:
-        pane = pane_file.read_text().strip()
-        if not pane:
-            return False
-        shown = subprocess.run(["tmux", "display-message", "-p", "-t", pane, "#{pane_id}"],
-                               capture_output=True, text=True)
-        if shown.returncode != 0 or shown.stdout.strip() != pane:
-            return False
         sent = subprocess.run(["tmux", "send-keys", "-t", pane, "-l", text],
-                              capture_output=True, text=True)
-        return sent.returncode == 0
+                              capture_output=True, text=True, timeout=5,
+                              stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return False
+    return sent.returncode == 0
