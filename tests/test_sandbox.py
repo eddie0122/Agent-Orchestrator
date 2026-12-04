@@ -16,6 +16,19 @@ from aaagent import sandbox  # noqa: E402
 from aaagent.config import Config  # noqa: E402
 
 
+def bwrap_usable() -> bool:
+    """Whether bwrap is installed and can create a sandbox here (not inside another one)."""
+    path = shutil.which("bwrap")
+    if not path:
+        return False
+    try:
+        return subprocess.run(
+            [path, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"],
+            capture_output=True, timeout=10, stdin=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 class SandboxConfigTest(unittest.TestCase):
     def cfg(self, **workers):
         return Config({"workers": workers})
@@ -184,7 +197,8 @@ class BwrapArgvTest(SandboxCase):
                                    task_id="t", phase="implement", cfg=self.cfg)
         self.assertIn("apt-get install bubblewrap", str(caught.exception))
 
-    @unittest.skipUnless(shutil.which("bwrap"), "bwrap is not installed")
+    @unittest.skipUnless(bwrap_usable(),
+                         "bwrap is missing or cannot create a sandbox here (e.g. inside one)")
     def test_real_bwrap_cannot_write_outside_the_worktree(self):
         argv = sandbox.bwrap_argv(
             ["sh", "-c", "echo ok > inside.txt; echo x > $HOME/outside.txt"],

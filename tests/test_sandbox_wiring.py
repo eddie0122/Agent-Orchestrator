@@ -318,7 +318,8 @@ class DoctorSandboxTest(unittest.TestCase):
         self.config(f'[orchestrator]\nmodel = "{DS}"\n[workers]\nsandbox = "on"\n')
         code, out, _ = self.doctor()
         self.assertEqual(code, 1, out)
-        self.assertTrue(self.line_with(out, "bwrap").strip().startswith("FAIL"), out)
+        self.assertTrue(self.line_with(out, "bwrap (worker sandbox)").strip().startswith("FAIL"),
+                        out)
         self.assertIn("apt-get install bubblewrap", out)
         self.assertIn("some checks failed.", out)
 
@@ -326,8 +327,9 @@ class DoctorSandboxTest(unittest.TestCase):
         self.config(f'[orchestrator]\nmodel = "{DS}"\n')
         code, out, _ = self.doctor()
         self.assertEqual(code, 0, out)
-        self.assertNotIn("bwrap", out)
-        self.assertNotIn("socat", out)
+        self.assertNotIn("bwrap (worker sandbox)", out)
+        self.assertNotIn("bwrap can create a sandbox", out)
+        self.assertNotIn("socat (Claude Code sandbox)", out)
 
     def test_bwrap_probe_runs_when_present(self):
         self.config(f'[orchestrator]\nmodel = "{DS}"\n[workers]\nsandbox = "on"\n')
@@ -349,14 +351,15 @@ class DoctorSandboxTest(unittest.TestCase):
                     '[workers.worker1]\nmodel = "sonnet"\n')
         code, out, _ = self.doctor(which={"bwrap": "/usr/bin/bwrap"})
         self.assertEqual(code, 1, out)
-        self.assertTrue(self.line_with(out, "socat").strip().startswith("FAIL"), out)
+        self.assertTrue(self.line_with(out, "socat (Claude Code sandbox)").strip().startswith("FAIL"),
+                        out)
 
     def test_socat_is_not_checked_for_opencode_workers(self):
         self.config(f'[orchestrator]\nmodel = "{DS}"\n[workers]\nsandbox = "on"\n')
         code, out, _ = self.doctor(which={"bwrap": "/usr/bin/bwrap",
                                           "socat": "/usr/bin/socat"})
         self.assertEqual(code, 0, out)
-        self.assertNotIn("socat", out)
+        self.assertNotIn("socat (Claude Code sandbox)", out)
 
 
 if __name__ == "__main__":
