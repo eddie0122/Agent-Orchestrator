@@ -323,6 +323,11 @@ class Config:
         return str(self.orchestrator.get("model") or "opus")
 
     @property
+    def planner_backend(self) -> str:
+        """`opencode` or `claude`: inferred from the planner model id."""
+        return infer_backend(self.planner_model)
+
+    @property
     def planner_thinking(self) -> str:
         return str(self.orchestrator.get("thinking") or "")
 
