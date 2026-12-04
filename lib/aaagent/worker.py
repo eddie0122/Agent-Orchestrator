@@ -330,6 +330,24 @@ def _current_config(project: Path, cfg: Config) -> Config:
         return cfg
 
 
+def _standalone(cmd: list[str]) -> list[str]:
+    """A copy of `cmd` that runs `opencode run --standalone`.
+
+    Without it, `opencode run` hands its tool calls to opencode's shared background
+    service, which runs outside bwrap; `--standalone` gives the job a private server
+    inside the sandbox. A `--server` command already points at its own server.
+    """
+    out = list(cmd)
+    if "--standalone" in out or "--server" in out:
+        return out
+    try:
+        index = out.index("run")
+    except ValueError:
+        return out
+    out.insert(index + 1, "--standalone")
+    return out
+
+
 def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
     backend = job.get("backend") or infer_backend(job["model"])
     cmd = backends.command(job, cfg)
@@ -345,8 +363,9 @@ def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
             cmd = backends.with_settings(
                 cmd, {"sandbox": sandbox.claude_sandbox(project, workdir, sandbox_cfg)})
         else:
+            # The background service would run this job's tools outside the sandbox.
             cmd = sandbox.bwrap_argv(
-                cmd, project=project, workdir=workdir,
+                _standalone(cmd), project=project, workdir=workdir,
                 task_id=str(job.get("task") or ""), phase=str(job.get("phase") or ""),
                 cfg=sandbox_cfg)
     env = gitutil.git_env(project)

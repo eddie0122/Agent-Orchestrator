@@ -50,6 +50,28 @@ class WithSettingsTest(unittest.TestCase):
         self.assertEqual(json.loads(out[2]), {"sandbox": {"enabled": True}})
 
 
+class StandaloneTest(unittest.TestCase):
+    def test_inserts_after_run(self):
+        cmd = ["opencode", "run", "--auto", "--agent", "aaagent-worker", "prompt"]
+        self.assertEqual(worker._standalone(cmd),
+                         ["opencode", "run", "--standalone", "--auto", "--agent",
+                          "aaagent-worker", "prompt"])
+        self.assertEqual(cmd, ["opencode", "run", "--auto", "--agent", "aaagent-worker",
+                               "prompt"])
+
+    def test_does_not_duplicate_standalone(self):
+        cmd = ["opencode", "run", "--standalone", "--auto", "prompt"]
+        self.assertEqual(worker._standalone(cmd), cmd)
+
+    def test_leaves_a_server_command_alone(self):
+        cmd = ["opencode", "run", "--server", "http://127.0.0.1:1", "prompt"]
+        self.assertEqual(worker._standalone(cmd), cmd)
+
+    def test_leaves_a_command_without_run_alone(self):
+        cmd = ["opencode", "serve", "--port", "1234"]
+        self.assertEqual(worker._standalone(cmd), cmd)
+
+
 class _FakeProc:
     """A process whose stdout is empty and which exits 0."""
 
@@ -127,12 +149,29 @@ class RunJobSandboxTest(unittest.TestCase):
         job = self.job()
         cfg = self.config("on")
         argv = self.run_job(job, cfg)
-        original = backends.command(job, cfg)
+        wrapped = worker._standalone(backends.command(job, cfg))
         self.assertEqual(argv[0], "/usr/bin/bwrap")
-        self.assertEqual(argv[-len(original) - 1], "--")
-        self.assertEqual(argv[-len(original):], original)
+        self.assertEqual(argv[-len(wrapped) - 1], "--")
+        self.assertEqual(argv[-len(wrapped):], wrapped)
         self.assertIn("--chdir", argv)
         self.assertEqual(argv[argv.index("--chdir") + 1], str(self.project))
+
+    def test_sandboxed_opencode_job_runs_standalone(self):
+        job = self.job()
+        argv = self.run_job(job, self.config("on"))
+        inner = argv[argv.index("--") + 1:]
+        run = inner.index("run")
+        self.assertEqual(inner[run + 1], "--standalone")
+
+    def test_unsandboxed_opencode_job_has_no_standalone(self):
+        job = self.job()
+        argv = self.run_job(job, self.config("off"))
+        self.assertNotIn("--standalone", argv)
+
+    def test_claude_job_has_no_standalone(self):
+        job = self.job(model="sonnet", backend="claude")
+        argv = self.run_job(job, self.config("on"))
+        self.assertNotIn("--standalone", argv)
 
     def test_claude_job_gets_sandbox_settings(self):
         job = self.job(model="sonnet", backend="claude")
