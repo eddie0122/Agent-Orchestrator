@@ -252,15 +252,26 @@ function fileItem(task, file) {
     contextValue: `file.${file.kind}` };
 }
 
-/** The Planner view's node: the chat's Claude model and thinking level. */
+/** The Planner view's node: the chat's model, backend and thinking level. */
 function plannerItem(planner) {
   const p = planner || {};
   const name = p.model || "planner";
+  const opencode = p.backend ? p.backend === "opencode" : String(p.model || "").includes("/");
+  if (opencode) {
+    return {
+      id: "planner",
+      label: name,
+      description: "opencode",
+      tooltip: `Planner (the chat): ${name}\nruns on: opencode\nthinking: not used on opencode`,
+      icon: { id: "sparkle" },
+      contextValue: "planner",
+    };
+  }
   return {
     id: "planner",
     label: name,
     description: p.thinking || "default thinking",
-    tooltip: `Planner (the chat): ${name}\nthinking: ${p.thinking || "default"}\nClaude models only`,
+    tooltip: `Planner (the chat): ${name}\nruns on: Claude Code\nthinking: ${p.thinking || "default"}`,
     icon: { id: "sparkle" },
     contextValue: "planner",
   };

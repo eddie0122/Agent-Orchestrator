@@ -168,7 +168,18 @@ class ModelTest(unittest.TestCase):
     def test_list_prints_the_choices(self):
         code, out = self.cli("model", "--list", "planner")
         self.assertEqual(code, 0, out)
-        self.assertEqual(out.splitlines(), PLANNER_CHOICES)
+        opencode = models.worker_choices(Config.load(self.project))
+        self.assertIn("opencode-go/deepseek-v4.1-flash", opencode)
+        expected = PLANNER_CHOICES + [name for name in opencode if name not in PLANNER_CHOICES]
+        self.assertEqual(out.splitlines(), expected)
+
+    def test_planner_choices_include_opencode_models_for_a_claude_planner(self):
+        from unittest import mock
+        cfg = Config.load(self.project)
+        self.assertEqual(cfg.planner_model, "opus")
+        with mock.patch.object(models, "worker_choices", return_value=["opencode-go/x"]):
+            self.assertEqual(models.choices(cfg, models.PLANNER),
+                             PLANNER_CHOICES + ["opencode-go/x"])
 
     def test_pick_interactive(self):
         cfg = Config.load(self.project)
@@ -184,12 +195,12 @@ class ModelTest(unittest.TestCase):
                                                  printed.append), "claude-opus-5-5")
         self.assertIsNone(models.pick_interactive(cfg, models.PLANNER, ok_input(""), printed.append))
 
-        answers = iter(["9", "99", "3"])
+        answers = iter(["99", "100", "3"])
         self.assertEqual(models.pick_interactive(cfg, models.PLANNER, lambda prompt: next(answers),
                                                  printed.append), PLANNER_CHOICES[2])
         self.assertTrue(any(line.startswith("error:") for line in printed))
         self.assertIsNone(models.pick_interactive(cfg, models.PLANNER,
-                                                  lambda prompt: "9", printed.append))
+                                                  lambda prompt: "99", printed.append))
 
     # -- one chat and status -------------------------------------------------
 

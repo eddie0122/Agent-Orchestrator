@@ -301,6 +301,31 @@ test("activate() against a real project", async (t) => {
   assert.ok(rec.messages.some(([lvl, m]) => lvl === "info" && /planner thinking: xhigh/.test(m)),
     JSON.stringify(rec.messages));
 
+  // Select Model: an opencode planner cannot be applied to the running Claude chat, so no
+  // "Apply to Current Chat" button appears and nothing is typed into the chat.
+  const sentBefore = chat3.sent.length;
+  const infoMessage = stub.window.showInformationMessage;
+  let shown = null;
+  stub.window.showInformationMessage = async (m, ...buttons) => {
+    shown = { text: m, buttons };
+    return undefined;
+  };
+  try {
+    rec.quickPicks = [
+      (items) => items.find((i) => i.target === "planner"),
+      (items) => items.find((i) => i.typed),
+      (items) => items.find((i) => i.project === false),
+    ];
+    rec.inputBoxes = ["opencode-go/kimi-k3"];
+    await rec.commands.get("aaagent.selectModel")();
+  } finally {
+    stub.window.showInformationMessage = infoMessage;
+  }
+  assert.match(fs.readFileSync(userConfig, "utf8"), /model = "opencode-go\/kimi-k3"/);
+  assert.deepStrictEqual(shown.buttons, []);
+  assert.match(shown.text, /next chat/);
+  assert.strictEqual(chat3.sent.length, sentBefore, "no /model is typed into the open chat");
+
   // Change Thinking: a worker from its context menu, saved to this project only.
   rec.quickPicks = [
     (items) => items.find((i) => i.level === "max"),

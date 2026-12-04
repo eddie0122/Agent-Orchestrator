@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -13,8 +14,9 @@ import time
 from pathlib import Path
 
 from . import attach, branching, dispatch, gitutil, sessions, tasks, worker, worktrees
-from .backends import find_claude
-from .config import REVIEWER, ROOT, Config, project_config_path, set_toml_value
+from .backends import find_claude, session_fits
+from .config import (REVIEWER, ROOT, Config, infer_backend, project_config_path,
+                     set_toml_value)
 
 AAAGENT_BIN = ROOT / "bin" / "aaagent"
 HOOKS = ROOT / "claude" / "hooks"
@@ -72,11 +74,27 @@ def _hook(name: str) -> str:
     return f"{shlex.quote(sys.executable)} {shlex.quote(str(HOOKS / name))}"
 
 
-def claude_settings(project: Path) -> dict:
-    deny = ["Bash(git push*)", "Bash(git commit*)", "Bash(git reset*)"]
+def _denied_git(project: Path) -> list[str]:
+    """The git commands the Claude chat may never run."""
+    deny = ["git push*", "git commit*", "git reset*"]
     if gitutil.no_git(project):
         # There is no repository to create: aaagent's own history lives in .aaagent/shadow.git.
-        deny.append("Bash(git init*)")
+        deny.append("git init*")
+    return deny
+
+
+def _opencode_denied_git(project: Path) -> list[str]:
+    """The git commands the opencode chat may never run (opencode's `shell` permissions)."""
+    deny = ["git commit *", "git * commit *", "git push *", "git * push *", "git reset *"]
+    if gitutil.no_git(project):
+        deny.append("git init *")
+    # The worker agent denies these too: the chat must not switch branches or discard work.
+    deny += ["git rebase *", "git clean *", "git stash *", "git checkout *", "git switch *"]
+    return deny
+
+
+def claude_settings(project: Path) -> dict:
+    deny = [f"Bash({pattern})" for pattern in _denied_git(project)]
     return {
         "permissions": {
             "allow": ["Bash(aaagent *)", "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)",
@@ -121,16 +139,155 @@ def claude_command(project: Path, cfg: Config, claude: str, first_prompt: str | 
     return cmd
 
 
+# -- opencode chats -----------------------------------------------------------
+
+def opencode_chat_dir(project: Path) -> Path:
+    return project / ".aaagent" / "opencode-chat"
+
+
+def opencode_agent_text(cfg: Config, project: Path) -> str:
+    """The opencode agent file: permissions plus the orchestrator's system prompt."""
+    lines = [
+        "---",
+        "description: aaagent orchestrator (plans and reviews; workers implement)",
+        "mode: primary",
+        "permissions:",
+        '  - action: "*"',
+        '    resource: "*"',
+        "    effect: allow",
+        "  - action: edit",
+        '    resource: "*"',
+        "    effect: deny",
+        # opencode matches edit resources against project-relative paths, so the absolute
+        # project path here would silently allow nothing: allow both relative shapes.
+        "  - action: edit",
+        '    resource: ".aaagent/*"',
+        "    effect: allow",
+        "  - action: edit",
+        '    resource: "*/.aaagent/*"',
+        "    effect: allow",
+    ]
+    for pattern in _opencode_denied_git(project):
+        lines += ["  - action: shell", f'    resource: "{pattern}"', "    effect: deny"]
+    body = orchestrator_prompt(cfg, project)
+    extra = (ROOT / "prompts" / "orchestrator-opencode.md").read_text()
+    lines += ["---", "", body + extra]
+    return "\n".join(lines)
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def opencode_chat_config(cfg: Config, model: str | None = None) -> dict:
+    """The opencode config for the chat: opencode.json and OPENCODE_CONFIG_CONTENT share it."""
+    return {"default_agent": "aaagent-orchestrator", "model": model or cfg.planner_model}
+
+
+def write_opencode_chat_config(project: Path, cfg: Config, model: str | None = None) -> Path:
+    """Write opencode's config and agent file for the chat; returns their directory."""
+    directory = opencode_chat_dir(project)
+    data = opencode_chat_config(cfg, model)
+    _write_atomic(directory / "opencode.json", json.dumps(data, indent=2) + "\n")
+    _write_atomic(directory / "agents" / "aaagent-orchestrator.md",
+                  opencode_agent_text(cfg, project))
+    return directory
+
+
+def new_opencode_session_id() -> str:
+    return "ses_aaagent" + time.strftime("%Y%m%d%H%M%S") + "_" + secrets.token_hex(3)
+
+
+def opencode_command(project: Path, cfg: Config, first_prompt: str | None,
+                     session_id: str, model: str | None = None) -> list[str]:
+    directory = write_opencode_chat_config(project, cfg, model)
+    # A project's own opencode.json can set `default_agent` too, which wins over
+    # OPENCODE_CONFIG_DIR. OPENCODE_CONFIG_CONTENT is applied last, so our agent wins while
+    # the project's other settings (MCP servers etc.) still load.
+    content = json.dumps(opencode_chat_config(cfg, model), separators=(",", ":"))
+    cmd = ["env", f"PWD={project}", f"OPENCODE_CONFIG_DIR={directory}",
+           f"OPENCODE_CONFIG_CONTENT={content}",
+           cfg.opencode_bin, "--standalone", "-s", session_id]
+    if first_prompt:
+        cmd += ["--prompt", first_prompt]
+    cmd.append(str(project))
+    return cmd
+
+
+def _record_opencode_chat(project: Path, session_id: str, first_prompt: str | None) -> None:
+    """chat.json and sessions.json for an opencode chat, mirroring record_session.py."""
+    path = chat_file(project)
+    try:
+        old = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        old = {}
+    if not isinstance(old, dict):
+        old = {}
+
+    previous = old.get("previous")
+    if old.get("session_id") and old["session_id"] != session_id:
+        # Only a chat that was really used becomes `previous`; an opencode chat always was.
+        transcript = old.get("transcript_path")
+        if old.get("backend") == "opencode" or (transcript and Path(transcript).is_file()):
+            previous = {k: old.get(k) for k in
+                        ("session_id", "transcript_path", "at", "backend") if k in old}
+    record = {
+        "session_id": session_id,
+        "transcript_path": None,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "backend": "opencode",
+        "previous": previous,
+    }
+    _write_atomic(path, json.dumps(record, indent=2) + "\n")
+    sessions.record_start(project, session_id, None, backend="opencode")
+    if first_prompt:
+        sessions.record_prompt(project, session_id, first_prompt)
+
+
+def chat_command(project: Path, cfg: Config, first_prompt: str | None,
+                 resume_id: str | None = None, model: str | None = None) -> list[str]:
+    """The command that opens the chat, on Claude Code or on opencode."""
+    backend = infer_backend(model or cfg.planner_model)
+    if resume_id and not session_fits(backend, resume_id):
+        # Never hand a Claude session id to opencode or the reverse.
+        resume_id = None
+    if backend == "claude":
+        claude = find_claude(cfg)
+        if not claude:
+            raise RuntimeError("Claude Code CLI not found")
+        return claude_command(project, cfg, claude, first_prompt, resume_id, model)
+
+    binary = shutil.which(cfg.opencode_bin) or (
+        cfg.opencode_bin if Path(cfg.opencode_bin).is_file() else None)
+    if not binary:
+        raise RuntimeError("opencode not found; run install.sh or set workers.opencode_bin")
+    session_id = resume_id or new_opencode_session_id()
+    _record_opencode_chat(project, session_id, first_prompt)
+    return opencode_command(project, cfg, first_prompt, session_id, model)
+
+
 # -- the chat aaagent last opened (written by claude/hooks/record_session.py) ----
 
 def chat_file(project: Path) -> Path:
     return project / ".aaagent" / "chat.json"
 
 
-def _usable(entry) -> str | None:
-    """The entry's session id, if its conversation is still on disk."""
+def _usable(entry, backend: str | None = None) -> str | None:
+    """The entry's session id, if its conversation is still on disk.
+
+    An opencode chat has no transcript file; its entry is usable as long as the backend
+    matches the chat that is about to start.
+    """
     if not isinstance(entry, dict) or not entry.get("session_id"):
         return None
+    entry_backend = entry.get("backend") or "claude"
+    if backend is not None and entry_backend != backend:
+        return None
+    if entry_backend == "opencode":
+        return entry["session_id"]
     transcript = entry.get("transcript_path")
     return entry["session_id"] if transcript and Path(transcript).is_file() else None
 
@@ -143,15 +300,19 @@ def _chat_record(project: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def last_chat(project: Path) -> str | None:
+def last_chat(project: Path, backend: str | None = None) -> str | None:
     """Session id of the most recent chat that was actually used, for `aaagent -c`."""
+    if backend is None:
+        backend = Config.load(project).planner_backend
     record = _chat_record(project)
-    return _usable(record) or _usable(record.get("previous"))
+    return _usable(record, backend) or _usable(record.get("previous"), backend)
 
 
-def previous_chat(project: Path) -> str | None:
+def previous_chat(project: Path, backend: str | None = None) -> str | None:
     """Session id of the chat before the one that is open now."""
-    return _usable(_chat_record(project).get("previous"))
+    if backend is None:
+        backend = Config.load(project).planner_backend
+    return _usable(_chat_record(project).get("previous"), backend)
 
 
 def session_env(project: Path) -> dict:
@@ -238,18 +399,28 @@ def launch(start: Path, first_prompt: str | None = None, use_tmux: bool = True,
         return 1
     cfg = Config.load(project)
     init_project(project, cfg)
-    claude = find_claude(cfg)
-    if not claude:
-        print("Claude Code CLI not found. Run install.sh, or set orchestrator.claude_bin in "
-              "~/.config/aaagent/config.toml.")
-        return 1
+    backend = infer_backend(model or cfg.planner_model)
     env = session_env(project)
-    resume_id = last_chat(project) if resume else None
+    resume_id = last_chat(project, backend) if resume else None
     if session_ref:
-        resume_id = sessions.find(project, session_ref)["id"]
+        match = sessions.find(project, session_ref)
+        if (match.get("backend") or "claude") != backend:
+            print(f"session {match['short']} is a {match.get('backend') or 'claude'} chat; "
+                  f"this chat runs on {backend}.")
+            print("no earlier aaagent chat for this project; starting a new one.")
+        else:
+            resume_id = match["id"]
     elif resume and not resume_id:
         print("no earlier aaagent chat for this project; starting a new one.")
-    cmd = claude_command(project, cfg, claude, first_prompt, resume_id, model)
+    try:
+        cmd = chat_command(project, cfg, first_prompt, resume_id, model)
+    except RuntimeError as exc:
+        if backend == "claude":
+            print("Claude Code CLI not found. Run install.sh, or set orchestrator.claude_bin in "
+                  "~/.config/aaagent/config.toml.")
+        else:
+            print(str(exc))
+        return 1
     names = cfg.worker_names()
 
     if not manage_workers:
@@ -343,13 +514,10 @@ def respawn_chat(project: Path, chat_pane: str, resume_id: str | None, close: st
                  first_prompt: str | None = None) -> None:
     """Restart the chat pane on an earlier conversation (the dashboard's `R` key), or on a
     fresh chat when resume_id is None (the `N` key, and `aaagent pr`'s new chat). A first
-    prompt is passed as the chat command's last argument, so the fresh chat answers it."""
+    prompt is passed to the chat command, so the fresh chat answers it."""
     cfg = Config.load(project)
-    claude = find_claude(cfg)
-    if not claude:
-        raise RuntimeError("Claude Code CLI not found")
     env = session_env(project)
-    cmd = claude_command(project, cfg, claude, first_prompt, resume_id)
+    cmd = chat_command(project, cfg, first_prompt, resume_id)
     script = _write_chat_script(project, cmd, env, close)
     proc = subprocess.run(["tmux", "respawn-pane", "-k", "-t", chat_pane, "-c", str(project),
                            f"sh {shlex.quote(str(script))}"], capture_output=True, text=True)

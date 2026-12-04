@@ -202,7 +202,8 @@ def status_data(project: Path, cfg: Config) -> dict:
     except Exception:  # noqa: BLE001 - a git problem must never break status
         git_info = {"mode": cfg.branch_mode, "branch": None, "batch": None, "last_pr": None}
     return {"version": __version__, "project": str(project),
-            "planner": {"model": cfg.planner_model, "thinking": cfg.planner_thinking},
+            "planner": {"model": cfg.planner_model, "thinking": cfg.planner_thinking,
+                        "backend": cfg.planner_backend},
             "reviewer": cfg.reviewer,
             "review": _review_entry(project, cfg),
             "flow": {"max_review_rounds": cfg.max_review_rounds},
@@ -351,8 +352,14 @@ def worker_summary(w: dict) -> str:
 
 
 def planner_summary(p: dict) -> str:
-    """The planner's model, with its thinking level when one is set."""
+    """The planner's model, with its backend and thinking level when they apply."""
     text = str(p.get("model") or "?")
+    backend = p.get("backend")
+    if not backend:
+        # Old status data has no backend: opencode model ids contain a slash.
+        backend = "opencode" if "/" in text else "claude"
+    if backend == "opencode":
+        return f"{text} · opencode"
     if p.get("thinking"):
         text += f" · {p['thinking']}"
     return text

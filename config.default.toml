@@ -3,7 +3,9 @@
 # or <project>/.aaagent/config.toml (one project). Later files win.
 
 [orchestrator]
-# Claude Code model alias or full model id used for planning and review.
+# The chat's model. A Claude model name (opus, sonnet, …) runs the chat on Claude Code.
+# An opencode model id (provider/model, e.g. opencode-go/deepseek-v4.1-flash) runs it on
+# opencode. `thinking`, `claude_bin` and `extra_args` below apply to Claude Code only.
 model = "opus"
 # Path to the claude binary. Empty = auto-detect (PATH, ~/.local/bin, VSCode extension).
 claude_bin = ""

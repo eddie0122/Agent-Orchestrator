@@ -57,8 +57,11 @@ def _migrated(project: Path) -> dict:
         if not isinstance(entry, dict) or not entry.get("session_id"):
             continue
         sid = entry["session_id"]
-        entries[sid] = {"id": sid, "transcript_path": entry.get("transcript_path"),
-                        "started": entry.get("at"), "last_active": entry.get("at"), "title": ""}
+        migrated = {"id": sid, "transcript_path": entry.get("transcript_path"),
+                    "started": entry.get("at"), "last_active": entry.get("at"), "title": ""}
+        if entry.get("backend"):
+            migrated["backend"] = entry["backend"]
+        entries[sid] = migrated
     current = chat.get("session_id")
     return {"current": current if isinstance(current, str) and current else None,
             "sessions": list(entries.values())}
@@ -96,8 +99,8 @@ def _cap(data: dict) -> None:
 
 
 def record_start(project: Path, session_id: str, transcript_path: str | None,
-                 now: str | None = None) -> None:
-    """A chat started or resumed (Claude Code's SessionStart)."""
+                 now: str | None = None, backend: str | None = None) -> None:
+    """A chat started or resumed (Claude Code's SessionStart, or an opencode chat)."""
     if not session_id:
         return
     now = now or _now()
@@ -106,11 +109,15 @@ def record_start(project: Path, session_id: str, transcript_path: str | None,
     if entry is None:
         entry = {"id": session_id, "transcript_path": transcript_path,
                  "started": now, "last_active": now, "title": ""}
+        if backend:
+            entry["backend"] = backend
         data["sessions"].append(entry)
     else:
         entry["last_active"] = now
         if transcript_path:
             entry["transcript_path"] = transcript_path
+        if backend:
+            entry["backend"] = backend
         entry.setdefault("started", now)
         entry.setdefault("title", "")
     # Sessions recorded before titles existed (and chats resumed without their first prompt)
@@ -240,9 +247,11 @@ def list_sessions(project: Path, limit: int | None = None) -> list[dict]:
     for entry in data["sessions"]:
         session_id = entry["id"]
         transcript = entry.get("transcript_path")
-        available = bool(transcript and Path(transcript).is_file())
+        backend = entry.get("backend") or "claude"
+        # An opencode chat has no Claude transcript; the session itself is enough.
+        available = True if backend == "opencode" else bool(transcript and Path(transcript).is_file())
         title = entry.get("title") or ""
-        if not title and available:
+        if not title and available and transcript:
             # Recorded before titles existed: the conversation itself knows its first prompt.
             title = title_from_transcript(transcript)
         out.append({
@@ -252,6 +261,7 @@ def list_sessions(project: Path, limit: int | None = None) -> list[dict]:
             "started": entry.get("started"),
             "last_active": entry.get("last_active"),
             "transcript_path": transcript,
+            "backend": backend,
             "available": available,
             "current": session_id == current,
             "tasks": links.get(session_id, []),
@@ -353,8 +363,12 @@ def delete(project: Path, ref: str, keep_conversation: bool = False, force: bool
         data["current"] = None
     _write(project, data)
     _forget_chat(project, session_id)
-    match["conversation_deleted"] = (
-        False if keep_conversation else _delete_conversation(match.get("transcript_path"), session_id))
+    # An opencode chat has no Claude transcript to remove.
+    if keep_conversation or match.get("backend") == "opencode":
+        match["conversation_deleted"] = False
+    else:
+        match["conversation_deleted"] = _delete_conversation(
+            match.get("transcript_path"), session_id)
     return match
 
 

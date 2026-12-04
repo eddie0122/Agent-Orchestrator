@@ -129,7 +129,13 @@ class SummaryTest(unittest.TestCase):
 
     def test_planner_summary(self):
         self.assertEqual(status.planner_summary({"model": "opus", "thinking": "high"}), "opus · high")
-        self.assertEqual(status.planner_summary({"model": "opus", "thinking": ""}), "opus")
+        self.assertEqual(status.planner_summary({"model": "opus", "thinking": "", "backend": "claude"}),
+                         "opus")
+        self.assertEqual(status.planner_summary(
+            {"model": "opencode-go/deepseek-v4.1-flash", "thinking": "high", "backend": "opencode"}),
+            "opencode-go/deepseek-v4.1-flash · opencode")
+        # Old status data without a backend infers it from the model's slash.
+        self.assertEqual(status.planner_summary({"model": "opencode-go/kimi-k3"}), "opencode-go/kimi-k3 · opencode")
 
     def test_transitions(self):
         before = {"tasks": [task(status="running"), task(id="005-x", number=5, status="running")]}
@@ -398,6 +404,14 @@ class StatusDataTest(unittest.TestCase):
         cfg = Config({"flow": {"max_review_rounds": 7}, "reviewer": {"model": "planner"}})
         self.assertEqual(status.status_data(self.project(), cfg)["flow"],
                          {"max_review_rounds": 7})
+
+    def test_planner_entry_reports_its_backend(self):
+        claude = Config({"orchestrator": {"model": "opus"},
+                         "reviewer": {"model": "planner"}})
+        self.assertEqual(status.status_data(self.project(), claude)["planner"]["backend"], "claude")
+        opencode = Config({"orchestrator": {"model": "opencode-go/deepseek-v4.1-flash"},
+                           "reviewer": {"model": "planner"}})
+        self.assertEqual(status.status_data(self.project(), opencode)["planner"]["backend"], "opencode")
 
     def test_tasks_carry_the_background_driver(self):
         from aaagent import tasks

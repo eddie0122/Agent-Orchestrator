@@ -1,0 +1,152 @@
+"""`aaagent doctor`: the checks an opencode planner chat depends on."""
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "lib"))
+os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
+
+from aaagent import cli, session  # noqa: E402
+from aaagent.config import project_config_path  # noqa: E402
+
+DS = "opencode-go/deepseek-v4.1-flash"
+MODELS = "opencode-go/deepseek-v4.1-flash\nopencode-go/glm-5.3-flash\n"
+HELP = "Usage: opencode\n  --standalone\n  --session, -s\n  --prompt\n"
+
+
+class OpenCodeVersionTest(unittest.TestCase):
+    def test_parses_the_version(self):
+        self.assertEqual(cli._opencode_version("opencode v2.2.7"), (2, 2, 7))
+
+    def test_parses_a_bare_version(self):
+        self.assertEqual(cli._opencode_version("2.4.4\n"), (2, 4, 4))
+
+    def test_garbage_is_none(self):
+        self.assertIsNone(cli._opencode_version("garbage"))
+
+
+class DoctorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name) / "proj"
+        (self.project / ".aaagent").mkdir(parents=True)
+        self.home = Path(self.tmp.name) / "home"
+        agents = self.home / ".config" / "opencode" / "agents"
+        agents.mkdir(parents=True)
+        for name in ("aaagent-worker", "aaagent-committer", "aaagent-reviewer"):
+            (agents / f"{name}.md").write_text("agent\n")
+        self.env_backup = dict(os.environ)
+        os.environ.update({
+            "AAAGENT_USER_CONFIG": str(Path(self.tmp.name) / "none.toml"),
+            "AAAGENT_PROJECT": str(self.project),
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        })
+        os.environ.pop("AAAGENT_OPENCODE_BIN", None)
+        subprocess.run(["git", "init", "-q"], cwd=self.project, check=True)
+        self.cwd = Path.cwd()
+        os.chdir(self.project)
+        self.home_patch = mock.patch.object(Path, "home", return_value=self.home)
+        self.home_patch.start()
+
+    def tearDown(self):
+        self.home_patch.stop()
+        os.chdir(self.cwd)
+        os.environ.clear()
+        os.environ.update(self.env_backup)
+        self.tmp.cleanup()
+
+    def config(self, text: str) -> None:
+        project_config_path(self.project).write_text(text)
+
+    def doctor(self, help_text: str = HELP, version: str = "opencode v2.2.7",
+               claude: str | None = None) -> tuple[int, str, list[list[str]]]:
+        calls: list[list[str]] = []
+
+        def fake_run(argv, *args, **kwargs):
+            argv = list(argv)
+            calls.append(argv)
+            stdout = ""
+            if "auth" in argv and "list" in argv:
+                stdout = "OpenCode Go\n"
+            elif "auth" in argv and "status" in argv:
+                stdout = json.dumps({"loggedIn": True})
+            elif "models" in argv:
+                stdout = MODELS
+            elif "--help" in argv:
+                stdout = help_text
+            elif "--version" in argv:
+                stdout = version
+            return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="")
+
+        def fake_which(name):
+            if name == "git":
+                return "/usr/bin/git"
+            if name == "opencode":
+                return "/fake/opencode"
+            return None
+
+        out = io.StringIO()
+        with mock.patch.object(cli.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(cli.shutil, "which", side_effect=fake_which), \
+                mock.patch.object(session, "find_claude", return_value=claude), \
+                mock.patch.object(cli.backends, "worker_claude", return_value=claude), \
+                redirect_stdout(out):
+            code = cli.cmd_doctor(None)
+        return code, out.getvalue(), calls
+
+    @staticmethod
+    def line_with(out: str, text: str) -> str:
+        return next(line for line in out.splitlines() if text in line)
+
+    def test_opencode_planner_passes_without_claude(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n')
+        code, out, calls = self.doctor(claude=None)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"planner: {DS} (opencode)", out)
+        self.assertIn("opencode v2.2.7 (planner chat verified on v2.2.7)", out)
+        self.assertTrue(self.line_with(out, "claude CLI").strip().startswith("warn"), out)
+        self.assertIn("all good.", out)
+        self.assertTrue(any("--help" in call for call in calls))
+        self.assertTrue(any("--version" in call for call in calls))
+
+    def test_old_opencode_help_fails(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n')
+        code, out, _ = self.doctor(help_text="Usage: opencode\n  --session\n  --prompt\n")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(self.line_with(out, "opencode supports the planner chat").strip()
+                        .startswith("FAIL"), out)
+        self.assertIn("some checks failed.", out)
+
+    def test_default_claude_planner_still_requires_claude(self):
+        code, out, _ = self.doctor(claude=None)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(self.line_with(out, "claude CLI").strip().startswith("FAIL"), out)
+        self.assertIn("some checks failed.", out)
+
+    def test_newer_opencode_prints_the_info_line(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n')
+        code, out, _ = self.doctor(version="opencode v2.3.0")
+        self.assertEqual(code, 0, out)
+        self.assertIn("opencode v2.3.0 (planner chat verified on v2.2.7)", out)
+        self.assertIn("newer versions are expected to work", out)
+
+    def test_old_opencode_version_only_warns(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n')
+        code, out, _ = self.doctor(version="opencode v2.1.0")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.line_with(out, "opencode v2.1.0").strip().startswith("warn"), out)
+        self.assertNotIn("newer versions are expected to work", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

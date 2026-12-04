@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,8 +20,8 @@ from .config import (BRANCH_MODES, MAX_REVIEW_ROUNDS, MIN_REVIEW_ROUNDS, ROOT, U
 from .tasks import FlowError
 
 COMMANDS = {"start", "ui", "worker", "workers", "new", "dispatch", "wait", "status", "diff", "logs",
-            "stop", "kill", "abandon", "attach", "doctor", "version", "help", "model", "thinking",
-            "sessions", "reviewer", "review-rounds", "branch-mode", "pr", "branch-done"}
+            "stop", "kill", "abandon", "attach", "fetch-local", "doctor", "version", "help", "model",
+            "thinking", "sessions", "reviewer", "review-rounds", "branch-mode", "pr", "branch-done"}
 # Options of `start` that also work without the word: `aaagent -c`.
 START_FLAGS = {"-c", "--continue", "--resume", "--no-tmux", "--no-workers", "--model", "--session"}
 
@@ -412,7 +414,8 @@ def cmd_dispatch(args) -> int:
             if args.worker or args.force:
                 print("note: --worker/--force are ignored; the running dispatch keeps its "
                       "own arguments")
-        return driver.follow(task, record, proc, out=sys.stdout)
+        return driver.follow(task, record, proc, out=sys.stdout,
+                             timeout=getattr(args, "timeout", None))
     if not driver_mode:
         return dispatch.dispatch(project, args.task, worker_override=args.worker, force=args.force)
     # The driver itself: main() cannot catch FlowError for us, because finish() must run.
@@ -452,7 +455,8 @@ def cmd_wait(args) -> int:
     task = tasks.find(project, args.task)
     record = driver.running(task)
     if record:
-        return driver.follow(task, record, out=sys.stdout)
+        return driver.follow(task, record, out=sys.stdout,
+                             timeout=getattr(args, "timeout", None))
     return dispatch.wait(project, args.task)
 
 
@@ -673,10 +677,34 @@ def cmd_attach(args) -> int:
     return 0
 
 
+def cmd_fetch_local(args) -> int:
+    project = project_root()
+    session.init_project(project, Config.load(project))
+    spec = importlib.util.spec_from_file_location(
+        "local_images", ROOT / "claude" / "hooks" / "local_images.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    text = " ".join(args.text)
+    paragraphs = mod.context_paragraphs(text, project, os.environ.get("AAAGENT_VSCODE") == "1")
+    if not paragraphs:
+        print("no file from the user's computer found in that text")
+    else:
+        print("\n\n".join(paragraphs))
+    return 0
+
+
 def _check(ok: bool, label: str, hint: str = "", optional: bool = False) -> bool:
     mark = "ok  " if ok else ("warn" if optional else "FAIL")
     print(f"  {mark}  {label}" + ("" if ok or not hint else f"\n        → {hint}"))
     return ok
+
+
+def _opencode_version(text: str) -> tuple[int, int, int] | None:
+    """The version in `opencode --version` output, or None when it cannot be parsed."""
+    match = re.search(r"v?(\d+)\.(\d+)\.(\d+)", text or "")
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
 def cmd_doctor(args) -> int:
@@ -686,14 +714,39 @@ def cmd_doctor(args) -> int:
     print(f"aaagent {__version__} at {ROOT}")
     good &= _check(sys.version_info >= (3, 11), f"python {sys.version.split()[0]} (needs 3.11+)")
     good &= _check(bool(shutil.which("git")), "git")
+    opencode_planner = cfg.planner_backend == "opencode"
     oc = shutil.which(cfg.opencode_bin) or (cfg.opencode_bin if Path(cfg.opencode_bin).is_file() else None)
-    good &= _check(bool(oc), f"opencode ({oc or cfg.opencode_bin})", "install: curl -fsSL https://opencode.ai/install | bash")
+    install_hint = "install: curl -fsSL https://opencode.ai/install | bash"
+    if opencode_planner:
+        good &= _check(bool(oc), "opencode (needed by the planner chat)", install_hint)
+    else:
+        good &= _check(bool(oc), f"opencode ({oc or cfg.opencode_bin})", install_hint)
     model_list = []
     if oc:
         auth = subprocess.run([oc, "auth", "list"], capture_output=True, text=True, timeout=30).stdout
         good &= _check("OpenCode Go" in auth or "opencode" in auth.lower(), "opencode logged in to OpenCode Go",
                        "run: opencode auth login")
         model_list = subprocess.run([oc, "models"], capture_output=True, text=True, timeout=60).stdout.split()
+        if opencode_planner:
+            planner_model = cfg.planner_model
+            good &= _check(planner_model in model_list, f"planner: {planner_model} (opencode)",
+                           "check `opencode models` and [orchestrator] model")
+            help_text = subprocess.run([oc, "--help"], capture_output=True, text=True,
+                                       timeout=30, stdin=subprocess.DEVNULL).stdout or ""
+            flags = ("--standalone", "--session", "--prompt")
+            good &= _check(all(flag in help_text for flag in flags),
+                           "opencode supports the planner chat (--standalone, --session, --prompt)",
+                           "update opencode: opencode upgrade")
+            version_text = subprocess.run([oc, "--version"], capture_output=True, text=True,
+                                          timeout=30, stdin=subprocess.DEVNULL).stdout or ""
+            version = _opencode_version(version_text)
+            ok = version is not None and version >= (2, 2, 7)
+            shown = f"v{'.'.join(map(str, version))}" if version else "version unknown"
+            _check(ok, f"opencode {shown} (planner chat verified on v2.2.7)",
+                   "update opencode: opencode upgrade", optional=True)
+            if ok and version > (2, 2, 7):
+                print("  info  opencode planner chat was verified on v2.2.7; "
+                      "newer versions are expected to work")
     for name in cfg.worker_names():
         model = cfg.worker_model(name)
         if cfg.worker_backend(name) == "claude":
@@ -713,16 +766,22 @@ def cmd_doctor(args) -> int:
         agents_dir = Path.home() / ".config" / "opencode" / "agents"
         for agent in (cfg.implement_agent, cfg.commit_agent, cfg.review_agent):
             good &= _check((agents_dir / f"{agent}.md").is_file(), f"opencode agent {agent}", "re-run install.sh")
+    claude_needed = (cfg.planner_backend == "claude"
+                     or (not cfg.reviewer_is_planner and cfg.reviewer_backend == "claude")
+                     or any(cfg.worker_backend(name) == "claude" for name in cfg.worker_names()))
     claude = session.find_claude(cfg)
-    good &= _check(bool(claude), f"claude CLI ({claude or 'not found'})", "re-run install.sh")
+    claude_ok = _check(bool(claude), f"claude CLI ({claude or 'not found'})", "re-run install.sh",
+                       optional=not claude_needed)
+    good &= claude_ok or not claude_needed
     if claude:
         try:
             st = json.loads(subprocess.run([claude, "auth", "status"], capture_output=True,
                                            text=True, timeout=30).stdout or "{}")
         except (json.JSONDecodeError, subprocess.TimeoutExpired):
             st = {}
-        good &= _check(bool(st.get("loggedIn")), f"claude logged in ({st.get('authMethod', '?')})",
-                       f"run: {claude} auth login")
+        login_ok = _check(bool(st.get("loggedIn")), f"claude logged in ({st.get('authMethod', '?')})",
+                          f"run: {claude} auth login", optional=not claude_needed)
+        good &= login_ok or not claude_needed
     has_tmux = bool(shutil.which("tmux"))
     _check(has_tmux, "tmux (optional: shows workers in side panes)", "sudo apt-get install tmux", optional=True)
     print(f"  info  user config: {USER_CONFIG}{'' if USER_CONFIG.is_file() else ' (not created; defaults in use)'}")
@@ -773,10 +832,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--force", action="store_true", help="allow a round beyond max_review_rounds")
     s.add_argument("--foreground", action="store_true",
                    help="run the loop in this process instead of a background driver")
+    s.add_argument("--timeout", type=float, default=None,
+                   help="stop following after SECONDS; the dispatch keeps running (exit code 124)")
     s.set_defaults(func=cmd_dispatch)
 
     s = sub.add_parser("wait", help="wait for a task's running job and record the result")
     s.add_argument("task")
+    s.add_argument("--timeout", type=float, default=None,
+                   help="stop following after SECONDS; the dispatch keeps running (exit code 124)")
     s.set_defaults(func=cmd_wait)
 
     s = sub.add_parser("status", help="workers and tasks")
@@ -841,6 +904,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-send", action="store_true",
                    help="only print the @-mentions; do not type them into the chat pane")
     s.set_defaults(func=cmd_attach)
+
+    s = sub.add_parser(
+        "fetch-local",
+        help="copy files the message mentions from the user's computer (VS Code) into "
+             ".aaagent/attachments/")
+    s.add_argument("text", nargs="+", metavar="text", help="the user's message")
+    s.set_defaults(func=cmd_fetch_local)
 
     s = sub.add_parser("doctor", help="check the installation")
     s.set_defaults(func=cmd_doctor)

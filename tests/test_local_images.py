@@ -1,6 +1,7 @@
 """`claude/hooks/local_images.py`: finding the user's file paths and the fetch round trip."""
 
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -9,12 +10,17 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "lib"))
 HOOK = ROOT / "claude" / "hooks" / "local_images.py"
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
+
+from aaagent import cli, session  # noqa: E402
+from aaagent.config import Config  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"png data"
 
@@ -105,6 +111,41 @@ class FindPathsTest(unittest.TestCase):
             project.mkdir()
             dropped = project / "gone.png"
             self.assertEqual(local_images.find_paths(f"'{dropped}'", project), [])
+
+
+class ContextParagraphsTest(unittest.TestCase):
+    """The paragraphs the hook and `aaagent fetch-local` both produce."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name) / "proj"
+        self.project.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_without_the_bridge_an_image_from_the_users_computer_is_one_failure(self):
+        paragraphs = local_images.context_paragraphs(
+            "'/Users/me/x.png' what is this", self.project, False)
+        self.assertEqual(len(paragraphs), 1)
+        self.assertIn("/Users/me/x.png", paragraphs[0])
+        self.assertIn("cannot open it", paragraphs[0])
+
+    def test_a_file_the_project_already_has_gives_no_paragraph(self):
+        here = self.project / "shot.png"
+        here.write_bytes(PNG)
+        self.assertEqual(
+            local_images.context_paragraphs(f"'{here}' describe", self.project, False), [])
+
+    def test_with_the_bridge_the_copy_is_a_success_paragraph(self):
+        answer = {"ok": True, "rel": ".aaagent/attachments/x.png"}
+        with mock.patch.object(local_images, "_fetch_all", return_value=[answer]) as fetch:
+            paragraphs = local_images.context_paragraphs(
+                "'/Users/me/x.png' describe", self.project, True)
+        fetch.assert_called_once()
+        self.assertEqual(len(paragraphs), 1)
+        self.assertIn(".aaagent/attachments/x.png", paragraphs[0])
+        self.assertIn("read tool", paragraphs[0])
 
 
 class FetchTimeoutTest(unittest.TestCase):
@@ -235,7 +276,7 @@ class HookTest(unittest.TestCase):
         self.assertNotIn("error", seen, seen.get("error"))
         self.assertEqual(seen["request"]["path"], "c:/Users/hanul/Downloads/refresh-pages.js")
         self.assertIn(".aaagent/attachments/x.js", context)
-        self.assertIn("Read tool", context)
+        self.assertIn("read tool", context)
         self.assertIn("the user's file", context)
 
     def test_two_silent_fetches_share_one_deadline(self):
@@ -331,7 +372,7 @@ class HookTest(unittest.TestCase):
         self.assertEqual(seen["request"]["path"], "/Users/hanul/Downloads/band.jpg")
         self.assertIn(".aaagent/attachments/x.jpg", context)
         self.assertIn(str(self.project / ".aaagent" / "attachments" / "x.jpg"), context)
-        self.assertIn("Read tool", context)
+        self.assertIn("read tool", context)
         self.assertEqual(list(folder.iterdir()), [], "the request and the result are cleaned up")
 
     def test_a_silent_extension_is_reported(self):
@@ -352,6 +393,53 @@ class HookTest(unittest.TestCase):
                                 text=True, env=self.env(), timeout=60)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
+
+
+class FetchLocalCliTest(unittest.TestCase):
+    """`aaagent fetch-local`: the same paragraphs the hook gives Claude."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name) / "proj"
+        self.project.mkdir()
+        self.cwd = os.getcwd()
+        os.chdir(self.project)
+        self.env_backup = dict(os.environ)
+        env = {k: v for k, v in os.environ.items() if k != "AAAGENT_VSCODE"}
+        env.update({
+            "AAAGENT_PROJECT": str(self.project),
+            "AAAGENT_USER_CONFIG": str(Path(self.tmp.name) / "none.toml"),
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        })
+        os.environ.clear()
+        os.environ.update(env)
+        subprocess.run(["git", "init", "-q"], cwd=self.project, check=True)
+        session.init_project(self.project, Config.load(self.project))
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        os.environ.clear()
+        os.environ.update(self.env_backup)
+        self.tmp.cleanup()
+
+    def run_cli(self, *argv):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = cli.main(list(argv))
+        return code, buf.getvalue()
+
+    def test_without_the_extension_a_path_from_the_users_computer_is_reported(self):
+        code, out = self.run_cli("fetch-local", "'/Users/nobody/band.jpg' describe")
+        self.assertEqual(code, 0)
+        self.assertIn("/Users/nobody/band.jpg", out)
+        self.assertIn("on their own computer", out)
+        self.assertIn("cannot open it", out)
+
+    def test_a_text_without_such_a_path_says_so(self):
+        code, out = self.run_cli("fetch-local", "add a health endpoint", "with a test")
+        self.assertEqual(code, 0)
+        self.assertIn("no file from the user's computer found in that text", out)
 
 
 if __name__ == "__main__":
