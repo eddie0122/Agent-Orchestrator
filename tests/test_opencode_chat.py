@@ -169,9 +169,11 @@ class OpenCodeChatTest(unittest.TestCase):
                         "git checkout *", "git switch *"):
             self.assertIn(f'  - action: shell\n    resource: "{pattern}"\n    effect: deny', text)
 
-    def test_the_claude_chat_deny_list_is_unchanged(self):
+    def test_the_claude_chat_deny_list_matches_the_opencode_chat(self):
         deny = session.claude_settings(self.project)["permissions"]["deny"]
-        self.assertEqual(deny, ["Bash(git push*)", "Bash(git commit*)", "Bash(git reset*)"])
+        self.assertEqual(deny, ["Bash(git push*)", "Bash(git commit*)", "Bash(git reset*)",
+                                "Bash(git rebase*)", "Bash(git clean*)", "Bash(git stash*)",
+                                "Bash(git checkout*)", "Bash(git switch*)"])
 
     def test_aaagent_edit_allows_come_after_the_deny(self):
         self.use_opencode()
