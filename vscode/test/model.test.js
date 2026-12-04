@@ -420,6 +420,49 @@ test("parseReviewRounds accepts whole numbers from 1 to 50", () => {
   }
 });
 
+const sandboxTooltip = (extra = []) => [
+  "OS sandbox for worker jobs: writes only to the task's worktree; plan, reviews and config read-only; " +
+    ".env hidden. Needs bubblewrap (and socat for Claude workers).",
+  ...extra,
+  "Click to change",
+].join("\n");
+
+test("sandboxItem shows the worker OS sandbox and whether bwrap is there", () => {
+  assert.deepStrictEqual(model.sandboxItem({ sandbox: { mode: "on", bwrap: true } }), {
+    id: "sandbox",
+    label: "Sandbox",
+    description: "on",
+    tooltip: sandboxTooltip(),
+    icon: { id: "shield" },
+    contextValue: "sandbox",
+  });
+  const off = model.sandboxItem({ sandbox: { mode: "off", bwrap: true } });
+  assert.strictEqual(off.description, "off");
+  assert.deepStrictEqual(off.icon, { id: "circle-slash" });
+  assert.strictEqual(off.tooltip, sandboxTooltip());
+  const missing = model.sandboxItem({ sandbox: { mode: "on", bwrap: false } });
+  assert.strictEqual(missing.description, "on · bwrap missing");
+  assert.deepStrictEqual(missing.icon, { id: "warning", color: "problemsWarningIcon.foreground" });
+  assert.strictEqual(missing.tooltip,
+    sandboxTooltip(["bwrap is not installed: sudo apt-get install bubblewrap socat"]));
+  // Older status data has no sandbox key at all: show "off" and do not throw.
+  assert.strictEqual(model.sandboxItem({}).description, "off");
+  assert.strictEqual(model.sandboxItem(undefined).description, "off");
+  assert.strictEqual(model.sandboxItem(null).description, "off");
+});
+
+test("sandboxChoices lists On and Off and marks the current one", () => {
+  assert.deepStrictEqual(model.sandboxChoices("on"), [
+    { label: "On", value: "on", description: "current" },
+    { label: "Off", value: "off", description: "permission rules only" },
+  ]);
+  assert.deepStrictEqual(model.sandboxChoices("off"), [
+    { label: "On", value: "on", description: "OS sandbox for worker jobs (bubblewrap)" },
+    { label: "Off", value: "off", description: "current" },
+  ]);
+  assert.strictEqual(model.sandboxChoices(undefined)[1].description, "current");
+});
+
 test("workersDescription names the default and fallback workers", () => {
   assert.strictEqual(model.workersDescription({
     workers: [{ name: "worker1", default: true }, { name: "worker2", fallback: true }],

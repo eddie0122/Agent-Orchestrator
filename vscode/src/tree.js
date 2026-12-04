@@ -98,6 +98,11 @@ class WorkersProvider {
   }
 
   getTreeItem(node) {
+    if (node.kind === "sandbox") {
+      const item = toTreeItem(model.sandboxItem(node.data));
+      item.command = { command: "aaagent.selectSandbox", title: "Change Worker Sandbox", arguments: [node] };
+      return item;
+    }
     const item = toTreeItem(model.workerItem(node));
     item.command = { command: "aaagent.showWorker", title: "Show Worker", arguments: [node] };
     return item;
@@ -105,7 +110,8 @@ class WorkersProvider {
 
   getChildren(node) {
     if (node) return [];
-    return (this.store.data && this.store.data.workers) || [];
+    const workers = (this.store.data && this.store.data.workers) || [];
+    return this.store.data ? [...workers, { kind: "sandbox", data: this.store.data }] : workers;
   }
 }
 

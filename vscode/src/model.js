@@ -442,6 +442,37 @@ function parseReviewRounds(text) {
   return n >= 1 && n <= 50 ? n : null;
 }
 
+/** The Workers view's last node: whether worker jobs run in an OS sandbox. */
+function sandboxItem(data) {
+  const sandbox = (data && data.sandbox) || {};
+  const on = sandbox.mode === "on";
+  const missing = on && sandbox.bwrap === false;
+  const lines = [
+    "OS sandbox for worker jobs: writes only to the task's worktree; plan, reviews and config read-only; .env hidden. " +
+      "Needs bubblewrap (and socat for Claude workers).",
+  ];
+  if (missing) lines.push("bwrap is not installed: sudo apt-get install bubblewrap socat");
+  lines.push("Click to change");
+  return {
+    id: "sandbox",
+    label: "Sandbox",
+    description: missing ? "on · bwrap missing" : on ? "on" : "off",
+    tooltip: lines.join("\n"),
+    icon: !on ? { id: "circle-slash" }
+      : missing ? { id: "warning", color: "problemsWarningIcon.foreground" } : { id: "shield" },
+    contextValue: "sandbox",
+  };
+}
+
+/** Quick-pick entries for Change Worker Sandbox…: on or off, the active one marked. */
+function sandboxChoices(current) {
+  const on = current === "on";
+  return [
+    { label: "On", value: "on", description: on ? "current" : "OS sandbox for worker jobs (bubblewrap)" },
+    { label: "Off", value: "off", description: on ? "permission rules only" : "current" },
+  ];
+}
+
 /** `aaagent model --json` → the quick-pick list of things whose model can be changed. */
 function modelTargets(info) {
   const planner = (info && info.planner) || {};
@@ -768,6 +799,7 @@ module.exports = {
   thinkingTargets, thinkingChoices, reviewerChoices, workersDescription, ago, sessionItem,
   sessionChoices, plannerItem, reviewerItem, plannerReviews, addWorkerChoices,
   reviewRoundsItem, reviewRoundsChoices, parseReviewRounds,
+  sandboxItem, sandboxChoices,
   BRANCH_MODES, gitItem, branchModeChoices,
   IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_FILE_BYTES, sniffImage, attachmentName, fileAttachmentName,
   isImagePath, localUriPath, duration, QUIET_WARN_SECONDS,
