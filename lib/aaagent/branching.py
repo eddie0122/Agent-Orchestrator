@@ -697,6 +697,11 @@ def retry_pr(project: Path, cfg: Config) -> list[str]:
         lines = finish(project, cfg, push=True)
         if cfg.branch_mode == "pr-auto":
             request_new_chat(project, last_closed(project) or {}, lines)
+            try:
+                from . import chat_idle
+                chat_idle.start_watcher(project)
+            except Exception:  # noqa: BLE001 - a watcher problem must never break `aaagent pr`
+                pass
             lines += [
                 "This chat is replaced by a new one after your reply (in aaagent's tmux "
                 "layout and in VSCode); the new chat opens with a summary of this pull request.",
