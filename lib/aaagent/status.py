@@ -418,7 +418,7 @@ def ago(iso, now: float | None = None) -> str:
     if hours < 24:
         return f"{hours} h ago"
     days = round(hours / 24)
-    if days < 14:
+    if days < 7:
         return f"{days} day{'s' if days > 1 else ''} ago"
     return datetime.fromtimestamp(when).strftime("%Y-%m-%d")
 

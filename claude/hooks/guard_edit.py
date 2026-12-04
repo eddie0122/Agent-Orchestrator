@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code PreToolUse hook: the orchestrator may only write inside .aaagent/.
+"""Claude Code PreToolUse hook: the orchestrator may only write inside .aaagent/ (and ~/.claude, where Claude Code keeps its memory and plans).
 
 Exit code 2 blocks the tool call and shows stderr to the model.
 """

@@ -390,7 +390,7 @@ committed.
 
 Code enforces these; they are not just prompt instructions:
 
-- **Opus cannot edit project files.** A hook blocks its edit tools outside `.aaagent/`, and `git commit`/`git push` are denied for it. For an opencode planner the same limits come from opencode permission rules in the generated `.aaagent/opencode-chat/agents/aaagent-orchestrator.md`: edits are denied everywhere except `.aaagent/`, and the shell denies `git commit`, `git push`, `git reset`, `git rebase`, `git clean`, `git stash`, `git checkout` and `git switch` (and `git init` in No Git mode).
+- **Opus cannot edit project files.** A hook blocks its edit tools outside `.aaagent/`, and its shell denies `git commit`, `git push`, `git reset`, `git rebase`, `git clean`, `git stash`, `git checkout` and `git switch` (and `git init` in No Git mode). For an opencode planner the same limits come from opencode permission rules in the generated `.aaagent/opencode-chat/agents/aaagent-orchestrator.md`.
 - **Implementing workers cannot commit.** `aaagent-worker` denies `git commit/push/reset/rebase/clean/stash/checkout/switch`, `sudo`, destructive `docker` commands, files outside the project, `.env` files, and edits to plans and reviews.
 - **The commit step happens only after approval.** `aaagent dispatch` commits when the latest review says `verdict: approved`: aaagent itself, with the `## Commit message` from the report, or the `aaagent-committer` job as the fallback (no message, `direct_commit = false`, or git failed). Repo commit hooks run. The `aaagent-committer` agent cannot edit files and can only run git status/diff/log/add/commit; `--amend` and `add -A`/`add .` are denied.
 - **Nothing is pushed until you say yes.** Only `aaagent pr` pushes a branch to `origin` and opens its pull request; `aaagent branch-done` finishes the branch without touching the network, and nothing else does either. Everything else is up to you.
@@ -437,7 +437,7 @@ job_timeout_minutes = 30
 
 [git]
 commit_trailer = ""               # e.g. "Co-Authored-By: aaagent <noreply@example.invalid>"
-track_agent_dir = false           # false = .aaagent/ is never committed; true = track it (worktrees need false)
+track_agent_dir = false           # false = .aaagent/ is git-excluded; true = not excluded, so you can commit it yourself (aaagent's task commits never include it; worktrees need false)
 direct_commit = true              # aaagent commits approved tasks itself with the report's `## Commit message`; false = a worker commit job
 branch_mode = "current"           # current = the checked-out branch; branch = a branch per chat session; pr = that + push and pull request when you say yes; pr-auto = that without asking, then the chat restarts; none = No Git, aaagent keeps its own history in .aaagent/shadow.git
 
