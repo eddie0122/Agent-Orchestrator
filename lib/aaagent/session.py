@@ -88,6 +88,8 @@ def _opencode_denied_git(project: Path) -> list[str]:
     deny = ["git commit *", "git * commit *", "git push *", "git * push *", "git reset *"]
     if gitutil.no_git(project):
         deny.append("git init *")
+    # The worker agent denies these too: the chat must not switch branches or discard work.
+    deny += ["git rebase *", "git clean *", "git stash *", "git checkout *", "git switch *"]
     return deny
 
 

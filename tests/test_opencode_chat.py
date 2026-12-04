@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
 from aaagent import models, session, sessions  # noqa: E402
-from aaagent.config import Config, project_config_path  # noqa: E402
+from aaagent.config import PLANNER_CHOICES, Config, project_config_path  # noqa: E402
 
 FAKE_OC = ROOT / "tests" / "fake_opencode.py"
 DS = "opencode-go/deepseek-v4.1-flash"
@@ -143,11 +143,24 @@ class OpenCodeChatTest(unittest.TestCase):
         self.assertIn("action: shell", text)
         self.assertNotIn("action: bash", text)
         for pattern in ("git commit *", "git * commit *", "git push *", "git * push *",
-                        "git reset *"):
+                        "git reset *", "git rebase *", "git clean *", "git stash *",
+                        "git checkout *", "git switch *"):
             self.assertIn(f'resource: "{pattern}"', text)
         self.assertNotIn("git init *", text, "a real repository may be initialised")
         self.assertIn("aaagent: you are the orchestrator", text)
         self.assertIn("## Running on opencode", text)
+
+    def test_the_git_rules_the_worker_denies_are_denied_here_too(self):
+        self.use_opencode()
+        cfg = Config.load(self.project)
+        text = session.opencode_agent_text(cfg, self.project)
+        for pattern in ("git rebase *", "git clean *", "git stash *",
+                        "git checkout *", "git switch *"):
+            self.assertIn(f'  - action: shell\n    resource: "{pattern}"\n    effect: deny', text)
+
+    def test_the_claude_chat_deny_list_is_unchanged(self):
+        deny = session.claude_settings(self.project)["permissions"]["deny"]
+        self.assertEqual(deny, ["Bash(git push*)", "Bash(git commit*)", "Bash(git reset*)"])
 
     def test_aaagent_edit_allows_come_after_the_deny(self):
         self.use_opencode()
@@ -260,9 +273,11 @@ class OpenCodeChatTest(unittest.TestCase):
         self.assertIn(DS, names)
         self.assertIn("opus", names)
 
-    def test_planner_choices_stay_the_claude_list_for_a_claude_planner(self):
+    def test_planner_choices_for_a_claude_planner_start_with_the_claude_list(self):
         cfg = Config.load(self.project)
-        self.assertNotIn(DS, models.choices(cfg, models.PLANNER))
+        names = models.choices(cfg, models.PLANNER)
+        self.assertEqual(names[:len(PLANNER_CHOICES)], PLANNER_CHOICES)
+        self.assertIn(DS, names, "opencode models are offered whatever the planner backend")
 
     def test_setting_an_opencode_planner_says_it_applies_to_the_next_chat(self):
         self.use_opencode()

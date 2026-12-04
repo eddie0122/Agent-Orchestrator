@@ -62,10 +62,9 @@ def choices(cfg: Config, target: str) -> list[str]:
     """Suggested models for `target`, always including the one in use."""
     if target == PLANNER:
         out = list(PLANNER_CHOICES)
-        # The planner can run on opencode too; offer those models when it does. (Adding them
-        # unconditionally would change the plain `model --list planner` Claude list.)
-        if cfg.planner_backend == "opencode":
-            out += [name for name in worker_choices(cfg) if name not in out]
+        # The planner can run on opencode too; offer those models whatever the current
+        # backend, so the list can switch the planner to opencode.
+        out += [name for name in worker_choices(cfg) if name not in out]
     elif target == REVIEWER:
         out = ["planner", *new_worker_choices(cfg)]
     else:
