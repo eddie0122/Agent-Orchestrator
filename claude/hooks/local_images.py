@@ -208,7 +208,7 @@ def _fetch_all(project: Path, paths: list[str]) -> list[dict]:
 def _success_text(path: str, rel: str, project: Path) -> str:
     return (f"aaagent: the user's file {path} is on their own computer, not on this server. "
             f"It was copied to {rel} (absolute: {project / rel}). "
-            f"Read that file with the Read tool to see it; treat it as the file the "
+            f"Read that file with your read tool to see it; treat it as the file the "
             f"user attached.")
 
 
@@ -223,22 +223,15 @@ def _failure_text(path: str, error: str, image: bool) -> str:
             f"copy the file to the server (scp) or paste its contents into the chat.")
 
 
-def main() -> int:
-    try:
-        event = json.load(sys.stdin)
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-        return 0
-    if not isinstance(event, dict):
-        return 0
-    prompt = event.get("prompt")
-    if not isinstance(prompt, str) or not prompt:
-        return 0
-    project = Path(os.environ.get("AAAGENT_PROJECT") or event.get("cwd") or os.getcwd())
+def context_paragraphs(prompt: str, project: Path, bridge: bool) -> list[str]:
+    """The context paragraphs for the paths `prompt` mentions; empty when there are none.
+
+    `bridge` is whether the VSCode extension is there to copy a file from the user's
+    computer. Without it only images and Windows paths are worth mentioning.
+    """
     paths = find_paths(prompt, project)
     if not paths:
-        return 0
-
-    bridge = os.environ.get("AAAGENT_VSCODE") == "1"
+        return []
     answers: list[dict | None] = _fetch_all(project, paths) if bridge else [None] * len(paths)
     paragraphs = []
     for path, answer in zip(paths, answers):
@@ -255,6 +248,22 @@ def main() -> int:
             paragraphs.append(_success_text(path, str(answer["rel"]), project))
         else:
             paragraphs.append(_failure_text(path, str(answer.get("error") or "unknown error"), image))
+    return paragraphs
+
+
+def main() -> int:
+    try:
+        event = json.load(sys.stdin)
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return 0
+    if not isinstance(event, dict):
+        return 0
+    prompt = event.get("prompt")
+    if not isinstance(prompt, str) or not prompt:
+        return 0
+    project = Path(os.environ.get("AAAGENT_PROJECT") or event.get("cwd") or os.getcwd())
+    bridge = os.environ.get("AAAGENT_VSCODE") == "1"
+    paragraphs = context_paragraphs(prompt, project, bridge)
     if not paragraphs:
         return 0
     output = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",

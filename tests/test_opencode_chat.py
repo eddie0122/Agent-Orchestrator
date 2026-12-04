@@ -149,6 +149,9 @@ class OpenCodeChatTest(unittest.TestCase):
         self.assertNotIn("git init *", text, "a real repository may be initialised")
         self.assertIn("aaagent: you are the orchestrator", text)
         self.assertIn("## Running on opencode", text)
+        self.assertIn("open every mentioned image with your read tool", text)
+        self.assertIn("aaagent fetch-local", text)
+        self.assertNotIn("Image attachments are not available", text)
 
     def test_the_git_rules_the_worker_denies_are_denied_here_too(self):
         self.use_opencode()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -18,8 +19,8 @@ from .config import (BRANCH_MODES, MAX_REVIEW_ROUNDS, MIN_REVIEW_ROUNDS, ROOT, U
 from .tasks import FlowError
 
 COMMANDS = {"start", "ui", "worker", "workers", "new", "dispatch", "wait", "status", "diff", "logs",
-            "stop", "kill", "abandon", "attach", "doctor", "version", "help", "model", "thinking",
-            "sessions", "reviewer", "review-rounds", "branch-mode", "pr", "branch-done"}
+            "stop", "kill", "abandon", "attach", "fetch-local", "doctor", "version", "help", "model",
+            "thinking", "sessions", "reviewer", "review-rounds", "branch-mode", "pr", "branch-done"}
 # Options of `start` that also work without the word: `aaagent -c`.
 START_FLAGS = {"-c", "--continue", "--resume", "--no-tmux", "--no-workers", "--model", "--session"}
 
@@ -675,6 +676,22 @@ def cmd_attach(args) -> int:
     return 0
 
 
+def cmd_fetch_local(args) -> int:
+    project = project_root()
+    session.init_project(project, Config.load(project))
+    spec = importlib.util.spec_from_file_location(
+        "local_images", ROOT / "claude" / "hooks" / "local_images.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    text = " ".join(args.text)
+    paragraphs = mod.context_paragraphs(text, project, os.environ.get("AAAGENT_VSCODE") == "1")
+    if not paragraphs:
+        print("no file from the user's computer found in that text")
+    else:
+        print("\n\n".join(paragraphs))
+    return 0
+
+
 def _check(ok: bool, label: str, hint: str = "", optional: bool = False) -> bool:
     mark = "ok  " if ok else ("warn" if optional else "FAIL")
     print(f"  {mark}  {label}" + ("" if ok or not hint else f"\n        → {hint}"))
@@ -847,6 +864,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-send", action="store_true",
                    help="only print the @-mentions; do not type them into the chat pane")
     s.set_defaults(func=cmd_attach)
+
+    s = sub.add_parser(
+        "fetch-local",
+        help="copy files the message mentions from the user's computer (VS Code) into "
+             ".aaagent/attachments/")
+    s.add_argument("text", nargs="+", metavar="text", help="the user's message")
+    s.set_defaults(func=cmd_fetch_local)
 
     s = sub.add_parser("doctor", help="check the installation")
     s.set_defaults(func=cmd_doctor)

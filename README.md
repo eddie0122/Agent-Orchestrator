@@ -251,7 +251,7 @@ Sessions work the same: aaagent picks the opencode session id itself (`ses_aaage
 
 opencode's shell tool has no background mode, so the chat dispatches with `aaagent dispatch <task> --timeout 100` and keeps following with `aaagent wait <task> --timeout 100`. `--timeout N` stops following after N seconds with exit code 124; the background driver keeps running. After `aaagent pr` in `pr-auto` mode an opencode chat restarts too: a detached watcher (`lib/aaagent/chat_idle.py`) polls `opencode session export` until the reply has finished, then hands over to the same restart step as Claude's Stop hook; it gives up after 30 minutes and drops the request, logging to `.aaagent/workers/chat-restart.log`.
 
-`[orchestrator] thinking`, `claude_bin` and `extra_args` are Claude Code only, and an opencode chat has no image attachments and no question dialog (the planner asks in plain text). In VS Code, **Apply to Current Chat** after a planner model change is offered only when both the old and the new model run on Claude Code.
+`[orchestrator] thinking`, `claude_bin` and `extra_args` are Claude Code only, and an opencode chat has no question dialog (the planner asks in plain text). Images work through the read tool (see Images). In VS Code, **Apply to Current Chat** after a planner model change is offered only when both the old and the new model run on Claude Code.
 
 ### Sessions
 
@@ -276,6 +276,7 @@ Opus runs these itself. They are also useful for you:
 | `aaagent diff <task> [--stat]` | everything changed since the task started |
 | `aaagent logs <worker> [-f] [-n N]` | worker output (`-f` follows, `-n` sets the last N lines, default 60) |
 | `aaagent attach <file\|-> […] [--name NAME] [--no-send]` | copy images into `.aaagent/attachments/` and add them to the chat |
+| `aaagent fetch-local <text…>` | copy files that the text mentions from your computer into `.aaagent/attachments/` through the VS Code extension (used by an opencode planner; Claude chats do this in a hook) |
 | `aaagent new "<title>"` | create a task folder with a plan template |
 | `aaagent workers` | list the workers (name, model, role); `--json` for machines |
 | `aaagent workers add [<model>] [--thinking LEVEL]` | add the next free worker slot (pick from a list on a terminal) |
@@ -366,7 +367,7 @@ Switching to or from `none` is refused while tasks are active or a branch is ope
 
 ### Images
 
-The chat runs on the machine where aaagent runs, so an image has to be on that machine first: copy it with `scp`, or drag it into VSCode's Explorer. Then run `aaagent attach shot.png`; it types `@.aaagent/attachments/…` into the chat, and Opus reads the image. You can also type `@path/to/image.png` in the chat yourself. A path from another computer (for example `/Users/me/Downloads/band.jpg` or `C:\Users\me\Downloads\band.jpg` over Remote-SSH) is not a file on the server, so Opus cannot open it: it tells you to attach the image instead, and in VSCode dropping it on the chat with Shift copies it for you. That Shift-drop works for any file up to 5 MB, not only images, and Windows paths are understood. On a desktop Linux session, `xclip -selection clipboard -t image/png -o | aaagent attach -` attaches the clipboard. Attachments live in `.aaagent/attachments/`: they are never committed, and you can delete them at any time. Images are for Claude chats only; an opencode planner takes no image attachments.
+The chat runs on the machine where aaagent runs, so an image has to be on that machine first: copy it with `scp`, or drag it into VSCode's Explorer. Then run `aaagent attach shot.png`; it types `@.aaagent/attachments/…` into the chat, and Opus reads the image. You can also type `@path/to/image.png` in the chat yourself. A path from another computer (for example `/Users/me/Downloads/band.jpg` or `C:\Users\me\Downloads\band.jpg` over Remote-SSH) is not a file on the server, so Opus cannot open it: it tells you to attach the image instead, and in VSCode dropping it on the chat with Shift copies it for you. That Shift-drop works for any file up to 5 MB, not only images, and Windows paths are understood. On a desktop Linux session, `xclip -selection clipboard -t image/png -o | aaagent attach -` attaches the clipboard. Attachments live in `.aaagent/attachments/`: they are never committed, and you can delete them at any time. An opencode planner gets images the same way (`aaagent attach`, VS Code Attach Image / Shift-drop): it opens each mentioned image with its read tool, so the planner model must accept images (for example `opencode-go/deepseek-v4.1-flash` or `opencode-go/hy4`); a text-only model says it cannot see the image. For a path from the user's computer, the opencode planner runs `aaagent fetch-local`, which does what the Claude hook does.
 
 ## Background work
 
@@ -526,6 +527,6 @@ python3 vscode/build_vsix.py               # → vscode/dist/local.aaagent-<vers
 | `claude/hooks/guard_edit.py` | blocks Opus edits outside `.aaagent/` |
 | `claude/hooks/guard_worker.py` | keeps Claude workers away from secrets and the planner's files |
 | `claude/hooks/record_session.py` | records the chat's session id for `aaagent -c` |
-| `claude/hooks/local_images.py` | copies images from the user's computer that a prompt mentions (VSCode) |
+| `claude/hooks/local_images.py` | copies images from the user's computer that a prompt mentions (VSCode; also behind `aaagent fetch-local`) |
 | `claude/hooks/chat_stop.py` | Stop hook: replaces the chat after `aaagent pr` in pr-auto mode |
 | `claude/hooks/chat_restart.py` | restarts the tmux chat, run detached by chat_stop |

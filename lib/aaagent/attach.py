@@ -1,8 +1,9 @@
 """`aaagent attach`: copy images into `.aaagent/attachments/` and add them to the chat.
 
-Claude Code reads an image when the message mentions it as `@path`. The chat may run on a
-server over SSH, so a clipboard image has to reach the server first: `aaagent attach` copies
-the file into the project and types its `@`-mention into the tmux chat pane when there is one.
+The chat reads an image when the message mentions it as `@path`: Claude Code directly, and an
+opencode planner opens it with its read tool. The chat may run on a server over SSH, so a
+clipboard image has to reach the server first: `aaagent attach` copies the file into the
+project and types its `@`-mention into the tmux chat pane when there is one.
 """
 
 from __future__ import annotations
@@ -77,7 +78,10 @@ def save(project: Path, data: bytes, name: str) -> Path:
 
 
 def mention(project: Path, path: Path) -> str:
-    """The `@`-mention Claude Code needs, relative to the project and with a trailing space."""
+    """The `@`-mention the chat needs, relative to the project and with a trailing space.
+
+    Claude Code reads the file directly; an opencode planner opens it with its read tool.
+    """
     rel = Path(os.path.relpath(path, project)).as_posix()
     return f'@"{rel}" ' if " " in rel else f"@{rel} "
 
