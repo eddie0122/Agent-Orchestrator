@@ -497,17 +497,7 @@ def _tracked_changes(project: Path) -> list[str]:
 
     Untracked files do not stop `git switch`: it carries them over to the other branch.
     """
-    out = gitutil.git(project, "status", "--porcelain", "--untracked-files=no", "--",
-                      ".", f":(exclude){gitutil.AGENT_DIR}", check=False)
-    found = []
-    for line in out.splitlines():
-        if not line.strip():
-            continue
-        path = line[3:]
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        found.append(path.strip('"'))
-    return found
+    return gitutil.changed_tracked_paths(project)
 
 
 def _switch_back(project: Path, record: dict) -> list[str]:

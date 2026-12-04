@@ -148,23 +148,48 @@ def _pathspecs(paths: list[str] | None) -> list[str]:
     return [*paths, f":(exclude){AGENT_DIR}"]
 
 
-def dirty_paths(project: Path, paths: list[str] | None = None) -> list[str]:
-    """Changed or untracked paths (optionally only `paths`), excluding the agent folder."""
-    out = git(project, "status", "--porcelain", "--untracked-files=all", "--", *_pathspecs(paths))
+def _status_paths(out: str) -> list[str]:
+    """Paths from `git status --porcelain -z`, in git's real (unescaped) spelling.
+
+    Entries are NUL-separated. A rename or copy is followed by one more field, its
+    original path, which is skipped: the entry's own path is the new one to keep.
+    """
+    fields = out.split("\0")
     found = []
-    for line in out.splitlines():
-        if not line.strip():
+    index = 0
+    while index < len(fields):
+        entry = fields[index]
+        index += 1
+        if not entry:
             continue
-        path = line[3:]
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        found.append(path.strip('"'))
+        status = entry[:2]
+        found.append(entry[3:])
+        if "R" in status or "C" in status:
+            index += 1
     return found
 
 
+def dirty_paths(project: Path, paths: list[str] | None = None) -> list[str]:
+    """Changed or untracked paths (optionally only `paths`), excluding the agent folder."""
+    out = git(project, "status", "--porcelain", "-z", "--untracked-files=all", "--",
+              *_pathspecs(paths))
+    return _status_paths(out)
+
+
+def changed_tracked_paths(project: Path) -> list[str]:
+    """Changed tracked paths (untracked files left out), excluding the agent folder.
+
+    Never raises on a git failure: git's "not a repository" error becomes an empty list.
+    """
+    out = git(project, "status", "--porcelain", "-z", "--untracked-files=no", "--",
+              ".", f":(exclude){AGENT_DIR}", check=False)
+    return _status_paths(out)
+
+
 def untracked(project: Path, paths: list[str] | None = None) -> list[str]:
-    out = git(project, "ls-files", "--others", "--exclude-standard", "--", *_pathspecs(paths))
-    return [p for p in out.splitlines() if p]
+    out = git(project, "ls-files", "-z", "--others", "--exclude-standard", "--",
+              *_pathspecs(paths))
+    return [p for p in out.split("\0") if p]
 
 
 def diff_stat(project: Path, base: str | None, paths: list[str] | None = None) -> str:
@@ -180,7 +205,10 @@ def full_diff(project: Path, base: str | None, paths: list[str] | None = None) -
     base = base or EMPTY_TREE
     out = git(project, "diff", base, "--", *_pathspecs(paths), check=False)
     for path in untracked(project, paths):
-        proc = subprocess.run(["git", "diff", "--no-index", "--", "/dev/null", path],
+        # `core.quotePath=false` keeps the real name in the header instead of
+        # git's C-quoted `"\303\251.txt"` spelling.
+        proc = subprocess.run(["git", "-c", "core.quotePath=false", "diff", "--no-index",
+                               "--", "/dev/null", path],
                               cwd=project, capture_output=True, text=True,
                               env=git_env(project))
         out += proc.stdout
@@ -266,7 +294,9 @@ def commit_paths(workdir: Path, subject: str, body: str, pathspecs: list[str] | 
         git(workdir, "reset", "-q", "--", AGENT_DIR, check=False, timeout=timeout)
         if exclude:
             # A path that is not in the index cannot be unstaged; `git reset` complains.
-            git(workdir, "reset", "-q", "--", *exclude, check=False, timeout=timeout)
+            # `:(literal)` keeps a name with `*`, `?` or `[` from matching other files.
+            git(workdir, "reset", "-q", "--", *(f":(literal){p}" for p in exclude),
+                check=False, timeout=timeout)
         if _git_run(workdir, ["diff", "--cached", "--quiet"], timeout).returncode == 0:
             unstage()
             raise RuntimeError("nothing to commit")
