@@ -22,7 +22,8 @@ from .tasks import FlowError
 
 COMMANDS = {"start", "ui", "worker", "workers", "new", "dispatch", "wait", "status", "diff", "logs",
             "stop", "kill", "abandon", "attach", "fetch-local", "doctor", "version", "help", "model",
-            "thinking", "sessions", "reviewer", "review-rounds", "branch-mode", "pr", "branch-done"}
+            "thinking", "sessions", "reviewer", "review-rounds", "sandbox", "branch-mode", "pr",
+            "branch-done"}
 # Options of `start` that also work without the word: `aaagent -c`.
 START_FLAGS = {"-c", "--continue", "--resume", "--no-tmux", "--no-workers", "--model", "--session"}
 
@@ -209,6 +210,26 @@ def cmd_review_rounds(args) -> int:
         print("\n".join(models.set_review_rounds(project, args.project, args.rounds)))
         return 0
     print(f"max review rounds: {cfg.max_review_rounds}")
+    return 0
+
+
+def cmd_sandbox(args) -> int:
+    """`aaagent sandbox [on|off]`: whether worker jobs run in an OS sandbox."""
+    project = project_root()
+    cfg = Config.load(project)
+    if args.json:
+        print(json.dumps({
+            "mode": cfg.worker_sandbox,
+            "bwrap": bool(shutil.which("bwrap")),
+            "socat": bool(shutil.which("socat")),
+        }, indent=1))
+        return 0
+    if args.mode is not None:
+        print("\n".join(models.set_sandbox(project, args.project, args.mode)))
+        return 0
+    print(f"worker sandbox: {cfg.worker_sandbox}")
+    if cfg.worker_sandbox == "on" and shutil.which("bwrap") is None:
+        print("  bwrap: not installed (sudo apt-get install bubblewrap socat)")
     return 0
 
 
@@ -1016,6 +1037,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--project", action="store_true",
                    help="write <project>/.aaagent/config.toml instead of the user config")
     s.set_defaults(func=cmd_review_rounds)
+
+    s = sub.add_parser("sandbox", help="show or turn the worker OS sandbox on or off")
+    s.add_argument("mode", nargs="?", type=str.lower, metavar="on|off",
+                   help="on = run worker jobs in an OS sandbox (needs bubblewrap); "
+                        "off = permission rules only")
+    s.add_argument("--json", action="store_true",
+                   help="machine-readable mode and tool availability")
+    s.add_argument("--project", action="store_true",
+                   help="write <project>/.aaagent/config.toml instead of the user config")
+    s.set_defaults(func=cmd_sandbox)
 
     s = sub.add_parser("workers", help="show the workers, or add and remove them",
                        formatter_class=argparse.RawDescriptionHelpFormatter,

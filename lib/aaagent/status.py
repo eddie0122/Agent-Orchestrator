@@ -7,6 +7,7 @@ Nothing here touches the terminal, so it can be unit-tested directly.
 
 from __future__ import annotations
 
+import shutil
 import time
 import unicodedata
 from dataclasses import dataclass, field
@@ -207,6 +208,7 @@ def status_data(project: Path, cfg: Config) -> dict:
             "reviewer": cfg.reviewer,
             "review": _review_entry(project, cfg),
             "flow": {"max_review_rounds": cfg.max_review_rounds},
+            "sandbox": {"mode": cfg.worker_sandbox, "bwrap": bool(shutil.which("bwrap"))},
             "workers": workers,
             "git": git_info,
             "tasks": out_tasks, "active_task": active[0] if active else None,
@@ -495,8 +497,8 @@ class Row:
 
     @property
     def selectable(self) -> bool:
-        return self.kind in ("planner", "reviewer", "review_rounds", "worker", "add_worker",
-                             "session", "stask", "task", "file")
+        return self.kind in ("planner", "reviewer", "review_rounds", "sandbox", "worker",
+                             "add_worker", "session", "stask", "task", "file")
 
 
 def _activity_row(name: str, activity: dict | None) -> Row | None:
@@ -561,6 +563,16 @@ def rows(data: dict | None, expanded: set[str] | frozenset = frozenset(), keep_f
         extra = _activity_row(w["name"], w.get("activity"))
         if extra:
             out.append(extra)
+    sandbox = data.get("sandbox") or {}
+    mode = sandbox.get("mode", "off")
+    if mode == "on":
+        if sandbox.get("bwrap"):
+            summary, style = "on", "normal"
+        else:
+            summary, style = "on · bwrap missing", "warn"
+    else:
+        summary, style = "off", "dim"
+    out.append(Row("sandbox", "sandbox", "sandbox", summary, style, 1, sandbox))
     out.append(Row("add_worker", "add_worker", "+ add worker", style="dim", indent=1))
 
     out.append(Row("header:sessions", "header", "SESSIONS", style="header"))

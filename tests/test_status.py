@@ -224,8 +224,9 @@ class RowsTest(unittest.TestCase):
         rows = status.rows(d)
         self.assertEqual([r.kind for r in rows],
                          ["header", "planner", "header", "reviewer", "review_rounds", "header",
-                          "worker", "worker", "add_worker", "header", "note", "header", "task"])
-        self.assertEqual(rows[9].text, "SESSIONS")
+                          "worker", "worker", "sandbox", "add_worker", "header", "note",
+                          "header", "task"])
+        self.assertEqual(rows[10].text, "SESSIONS")
         self.assertTrue(rows[-1].text.startswith("▸ 004 health"))
         rows = status.rows(d, {"004-health"})
         self.assertEqual([r.text for r in rows if r.kind == "file"], ["plan.md", "report-1.md", "review-1.md"])

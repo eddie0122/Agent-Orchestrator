@@ -189,6 +189,7 @@ With tmux installed, `aaagent` opens one window: the Opus chat on the left and t
 │                         │  worker1              implementing 003 r2/3… │
 │                         │    ↳ edit app.py                      5s ago │
 │                         │  worker2              waiting for a plan · … │
+│                         │  sandbox                                 off │
 │                         │  + add worker                                │
 │                         │ SESSIONS                                     │
 │                         │  ▾ add a /health endpoint     open · 2 tasks │
@@ -212,13 +213,14 @@ Dashboard keys:
 | key | does |
 |---|---|
 | `↑` `↓` / `j` `k` | move |
-| `enter` | task: show or hide its plan, reports and reviews · session: show its tasks · a session's task: jump to it in TASKS · file: read it · worker: show its output · reviewer: show its output (or, while the planner reviews, choose its model) · review rounds: change the limit · `+ add worker`: add one |
+| `enter` | task: show or hide its plan, reports and reviews · session: show its tasks · a session's task: jump to it in TASKS · file: read it · worker: show its output · reviewer: show its output (or, while the planner reviews, choose its model) · review rounds: change the limit · sandbox: turn it on or off · `+ add worker`: add one |
 | `d` | the selected task's diff (also from a session's task) |
 | `l` | choose whose output the bottom pane shows (a worker's or the reviewer's; default: whoever is working) |
 | `m` | change a model: the selected row's (planner, reviewer or worker), or pick which one; type a name if it is not listed |
 | `t` | the same for a thinking level (the reviewer has one only while a model reviews) |
 | `v` | choose who reviews each round: the planner (the chat) or a model (Claude or opencode); type a name if it is not listed |
 | `L` | change how many review rounds a task gets before aaagent asks you (1–50, from 1–10 or typed) |
+| `S` | turn the worker OS sandbox on or off (it needs bubblewrap) |
 | `B` | git branch mode: current branch, new branch, or new branch + pull request (see Branches and pull requests) |
 | `+` | add a worker, after picking its model |
 | `-` | remove the selected worker, after a y/n question |
@@ -292,6 +294,7 @@ Opus runs these itself. They are also useful for you:
 | `aaagent thinking [<target> [<level>]]` | show, list (`--list`), pick or set the planner, reviewer and worker thinking levels |
 | `aaagent reviewer [<model\|planner\|worker>] [--thinking LEVEL]` | show or set who reviews each round: a model with its own job, or planner (the chat); a worker name copies its model |
 | `aaagent review-rounds [N] [--project] [--json]` | show or set how many implement/fix rounds a task gets before aaagent stops and asks you (1–50) |
+| `aaagent sandbox [on\|off] [--project] [--json]` | show or turn the worker OS sandbox on or off (it needs bubblewrap and socat) |
 | `aaagent branch-mode [current\|branch\|pr\|pr-auto\|none] [--json]` | show or set where tasks commit: the current branch, a new branch per chat session, that plus a pull request, that without asking and with a chat restart, or no git at all |
 | `aaagent pr` | finish the open branch: push it, open its pull request and switch back to the base branch (or retry the last failed one) |
 | `aaagent branch-done` | finish the open branch without pushing and switch back to the base branch |
@@ -397,7 +400,7 @@ Code enforces these; they are not just prompt instructions:
 - **Parallel tasks only with disjoint `files:`.** Several tasks may be active in one working tree, but only when every plan declares the files it may change and those lists do not overlap; anything else keeps the working tree to one task. With `[parallel] isolation = "worktree"` each task also gets its own git worktree, and its commit is applied to the branch only after approval.
 - **Your own uncommitted changes stay out of the commit.** Files that were already modified when a task started are listed and excluded from its commit.
 - **Integration check before a pull request.** With `[integration] command` set, `aaagent pr` and `aaagent branch-done` refuse while it fails for the current commit.
-- **Optional OS sandbox.** With `[workers] sandbox = "on"`, workers run inside a sandbox: writes go only to the task's worktree, its git folder and the configured caches (`sandbox_writable`); `plan.md`, reviews, `.aaagent/config.toml` and `lessons.md` are read-only; `.env` files are hidden. opencode workers keep network access; Claude workers' Bash reaches only `sandbox_allowed_domains`. Hiding `.env` conflicts with `[parallel] links` that include `.env`, so set `sandbox_hide = []` if the tests need it. The commit job is not sandboxed. Sandboxed opencode jobs run with `--standalone`, so their tools run inside the sandbox instead of in opencode's shared background service; they therefore start a private opencode server per job, which is slightly slower. It needs `sudo apt-get install bubblewrap socat`.
+- **Optional OS sandbox.** With `[workers] sandbox = "on"`, workers run inside a sandbox: writes go only to the task's worktree, its git folder and the configured caches (`sandbox_writable`); `plan.md`, reviews, `.aaagent/config.toml` and `lessons.md` are read-only; `.env` files are hidden. opencode workers keep network access; Claude workers' Bash reaches only `sandbox_allowed_domains`. Hiding `.env` conflicts with `[parallel] links` that include `.env`, so set `sandbox_hide = []` if the tests need it. The commit job is not sandboxed. Sandboxed opencode jobs run with `--standalone`, so their tools run inside the sandbox instead of in opencode's shared background service; they therefore start a private opencode server per job, which is slightly slower. It needs `sudo apt-get install bubblewrap socat`. Turn it on or off with `aaagent sandbox on|off`, `S` in the dashboard, or **Change Worker Sandbox…** in VSCode.
 - **Escalation:** a failed implement/fix job is retried once on the fallback worker; a failed review is retried once on the reviewer itself, then the round goes back to the planner. After `fallback_after_failed_reviews` rejected reviews in a row (default 2) the task moves to the fallback worker. After `max_review_rounds` rounds without approval (default 3; change it with `aaagent review-rounds`) Opus stops and asks you. A reviewer that finds the plan itself wrong (`plan_problem`) stops the loop instead: the planner revises `plan.md`, the next dispatch is a fix round on the same worker, and plan_problem rounds do not count toward the fallback worker.
 
 Without the sandbox these are permission rules, not a sandbox. Workers run as your user, so treat this like giving a junior developer a shell on the machine.

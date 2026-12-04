@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -276,6 +277,36 @@ def set_review_rounds(project: Path, project_scope: bool, value) -> list[str]:
         notes.append(f"note: {project_config_path(project)} overrides this; "
                      "use --project to change it there")
     notes.append("applies to the next dispatch of every task")
+    return notes
+
+
+# -- the worker OS sandbox -----------------------------------------------------
+
+SANDBOX_ERROR = "the worker sandbox is either on or off"
+
+
+def set_sandbox(project: Path, project_scope: bool, value) -> list[str]:
+    """Save `[workers] sandbox` and return the lines to show the user."""
+    text = str(value).strip().lower()
+    if text in ("on", "true"):
+        mode = "on"
+    elif text in ("off", "false"):
+        mode = "off"
+    else:
+        raise FlowError(SANDBOX_ERROR)
+    path = project_config_path(project) if project_scope else user_config_path()
+    try:
+        set_toml_value(path, "workers", "sandbox", mode)
+    except ValueError as exc:
+        raise FlowError(str(exc)) from exc
+    notes = [f"worker sandbox: {mode}  (saved to {path})"]
+    if Config.load(project).worker_sandbox != mode:
+        notes.append(f"note: {project_config_path(project)} overrides this; "
+                     "use --project to change it there")
+    if mode == "on" and shutil.which("bwrap") is None:
+        notes.append("warning: bwrap is not installed, so sandboxed jobs will fail: "
+                     "sudo apt-get install bubblewrap socat")
+    notes.append("applies from each worker's next job")
     return notes
 
 
