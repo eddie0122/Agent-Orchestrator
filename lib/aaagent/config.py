@@ -581,18 +581,13 @@ def _migrate_task_states(project: Path) -> list[str]:
 
     notes: list[str] = []
     renamed: set[str] = set()
-    for task in tasks_mod.all_tasks(project):
-        try:
-            state = task.load()
-        except (OSError, json.JSONDecodeError):
-            continue
-        if state.get("status") in tasks_mod.FINAL_STATUSES:
-            continue
+
+    def rename_workers(state: dict, record: set[str]) -> bool:
         changed = False
         old_worker = state.get("worker")
         if old_worker in LEGACY_WORKER_NAMES:
             state["worker"] = LEGACY_WORKER_NAMES[old_worker]
-            renamed.add(old_worker)
+            record.add(old_worker)
             changed = True
         sessions = state.get("sessions")
         if isinstance(sessions, dict):
@@ -600,10 +595,24 @@ def _migrate_task_states(project: Path) -> list[str]:
                 base = key.split(":", 1)[0]
                 if base in LEGACY_WORKER_NAMES:
                     sessions[LEGACY_WORKER_NAMES[base] + key[len(base):]] = sessions.pop(key)
-                    renamed.add(base)
+                    record.add(base)
                     changed = True
-        if changed:
-            task.save(state)
+        return changed
+
+    for task in tasks_mod.all_tasks(project):
+        try:
+            state = task.load()
+        except (OSError, json.JSONDecodeError):
+            continue
+        if state.get("status") in tasks_mod.FINAL_STATUSES:
+            continue
+        if not rename_workers(state, set()):
+            continue
+        try:
+            with task.edit_state() as state:
+                rename_workers(state, renamed)
+        except (OSError, json.JSONDecodeError):
+            continue
     if renamed:
         notes.append("aaagent: renamed worker "
                      + ", ".join(f"{old} → {LEGACY_WORKER_NAMES[old]}" for old in sorted(renamed))

@@ -777,14 +777,13 @@ def _report_error(task: Task, rnd: int) -> str | None:
 
 def _finalize(project: Path, task: Task, cfg: Config, job: dict, result: dict) -> dict | None:
     """Record the result. Returns the retry job if one was queued, else None."""
-    state = task.load()
     phase, rnd, who = job["phase"], job["round"], job["worker"]
-    if result.get("session") and phase != "commit":
-        state.setdefault("sessions", {})[who] = result["session"]
-    tok = state.setdefault("tokens", {}).setdefault(who, {"input": 0, "output": 0})
-    for k in ("input", "output"):
-        tok[k] += int((result.get("tokens") or {}).get(k, 0))
-    task.save(state)
+    with task.edit_state() as state:
+        if result.get("session") and phase != "commit":
+            state.setdefault("sessions", {})[who] = result["session"]
+        tok = state.setdefault("tokens", {}).setdefault(who, {"input": 0, "output": 0})
+        for k in ("input", "output"):
+            tok[k] += int((result.get("tokens") or {}).get(k, 0))
 
     res_file = worker.result_path(project, job["id"])
     if res_file.is_file():

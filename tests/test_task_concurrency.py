@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -120,6 +121,56 @@ class ConcurrencyTest(unittest.TestCase):
                          [f"e{i}" for i in range(10)])
         for task in tasks.all_tasks(self.project):
             self.assertEqual(self.temp_files(task), [], task.id)
+
+    def test_edit_state_persists_changes(self):
+        task = self.new_task()
+
+        with task.edit_state() as state:
+            state["custom"] = {"answer": 42}
+            state["history"].append({"event": "edited"})
+
+        state = task.load()
+        self.assertEqual(state.get("custom"), {"answer": 42})
+        self.assertEqual(state["history"][-1], {"event": "edited"})
+        self.assertEqual(self.temp_files(task), [])
+
+    def test_edit_state_discards_changes_when_the_body_raises(self):
+        task = self.new_task()
+        task.update(marker="before")
+
+        with self.assertRaises(RuntimeError):
+            with task.edit_state() as state:
+                state["marker"] = "after"
+                state["added"] = True
+                raise RuntimeError("boom")
+
+        state = task.load()
+        self.assertEqual(state.get("marker"), "before")
+        self.assertNotIn("added", state)
+        self.assertEqual(self.temp_files(task), [])
+
+    def test_concurrent_edit_state_does_not_lose_changes(self):
+        task = self.new_task()
+
+        def edit(i):
+            with task.edit_state() as state:
+                state[f"k{i}"] = i
+
+        self.run_threads(10, edit)
+
+        state = task.load()
+        for i in range(10):
+            self.assertEqual(state.get(f"k{i}"), i, f"k{i} was lost")
+        self.assertEqual(self.temp_files(task), [])
+
+    def test_update_on_a_removed_task_raises_and_does_not_recreate_it(self):
+        task = self.new_task()
+        shutil.rmtree(task.path)
+
+        with self.assertRaises(OSError):
+            task.update(status="abandoned")
+
+        self.assertFalse(task.path.exists())
 
 
 if __name__ == "__main__":

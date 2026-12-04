@@ -301,7 +301,6 @@ class Task:
             finally:
                 held[path] = depth
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a+") as fh:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             held[path] = 1
@@ -322,6 +321,14 @@ class Task:
         with self._state_lock():
             state = self.load()
             state.setdefault("history", []).append({"at": now(), "event": message, **fields})
+            self.save(state)
+
+    @contextmanager
+    def edit_state(self):
+        """Load the state under the state lock, yield it for changes, then save it."""
+        with self._state_lock():
+            state = self.load()
+            yield state
             self.save(state)
 
 
