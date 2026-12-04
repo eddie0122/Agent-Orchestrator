@@ -100,7 +100,7 @@ class WorkersProvider {
   getTreeItem(node) {
     if (node.kind === "sandbox") {
       const item = toTreeItem(model.sandboxItem(node.data));
-      item.command = { command: "aaagent.selectSandbox", title: "Change Worker Sandbox", arguments: [node] };
+      item.command = { command: "aaagent.selectSandbox", title: "Change Sandbox", arguments: [node] };
       return item;
     }
     const item = toTreeItem(model.workerItem(node));

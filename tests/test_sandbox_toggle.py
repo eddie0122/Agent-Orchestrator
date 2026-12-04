@@ -52,15 +52,15 @@ class SandboxToggleTest(unittest.TestCase):
 
     def test_set_sandbox_writes_the_user_config(self):
         notes = models.set_sandbox(self.project, False, "on")
-        self.assertEqual(notes[0], f"worker sandbox: on  (saved to {user_config_path()})")
+        self.assertEqual(notes[0], f"sandbox (workers and reviewer): on  (saved to {user_config_path()})")
         self.assertEqual(self.workers(user_config_path())["sandbox"], "on")
         self.assertEqual(Config.load(self.project).worker_sandbox, "on")
-        self.assertEqual(notes[-1], "applies from each worker's next job")
+        self.assertEqual(notes[-1], "applies from each worker's and the reviewer's next job")
 
     def test_set_sandbox_can_write_the_project_config(self):
         notes = models.set_sandbox(self.project, True, "on")
         path = project_config_path(self.project)
-        self.assertEqual(notes[0], f"worker sandbox: on  (saved to {path})")
+        self.assertEqual(notes[0], f"sandbox (workers and reviewer): on  (saved to {path})")
         self.assertEqual(self.workers(path)["sandbox"], "on")
         self.assertEqual(Config.load(self.project).worker_sandbox, "on")
 
@@ -119,7 +119,7 @@ class SandboxToggleTest(unittest.TestCase):
         with mock.patch.object(models.shutil, "which", return_value="/usr/bin/bwrap"):
             code, out, _ = self.run_cli("sandbox", "on", "--project")
         self.assertEqual(code, 0)
-        self.assertIn("worker sandbox: on", out)
+        self.assertIn("sandbox (workers and reviewer): on", out)
         self.assertEqual(self.workers(project_config_path(self.project))["sandbox"], "on")
         self.assertEqual(Config.load(self.project).worker_sandbox, "on")
 
@@ -127,7 +127,7 @@ class SandboxToggleTest(unittest.TestCase):
         set_toml_value(user_config_path(), "workers", "sandbox", "on")
         code, out, _ = self.run_cli("sandbox")
         self.assertEqual(code, 0)
-        self.assertIn("worker sandbox: on", out)
+        self.assertIn("sandbox (workers and reviewer): on", out)
 
     # -- status and the dashboard ---------------------------------------------
 
@@ -181,7 +181,7 @@ class SandboxActTest(unittest.TestCase):
     def test_sandbox_picker_saves_the_chosen_scope(self):
         self.assertTrue(self.dash.act(("sandbox",)))
         picker = self.dash.ui.picker
-        self.assertEqual(picker.title, "worker sandbox")
+        self.assertEqual(picker.title, "sandbox (workers and reviewer)")
         self.assertEqual([item[1] for item in picker.items], ["on", "off"])
         self.assertEqual(picker.items[1][2], "current")
         self.assertEqual(picker.action, ("sandbox_pick",))
@@ -191,7 +191,7 @@ class SandboxActTest(unittest.TestCase):
 
         with mock.patch.object(models.shutil, "which", return_value="/usr/bin/bwrap"):
             self.dash.act(("sandbox_save", "on", "user"))
-        self.assertIn("worker sandbox: on", self.dash.ui.message)
+        self.assertIn("sandbox (workers and reviewer): on", self.dash.ui.message)
         self.assertEqual(self.dash.data["sandbox"]["mode"], "on")
 
 

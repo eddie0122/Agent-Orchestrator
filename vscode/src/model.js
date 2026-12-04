@@ -442,14 +442,14 @@ function parseReviewRounds(text) {
   return n >= 1 && n <= 50 ? n : null;
 }
 
-/** The Workers view's last node: whether worker jobs run in an OS sandbox. */
+/** The Workers view's last node: whether worker and reviewer jobs run in an OS sandbox. */
 function sandboxItem(data) {
   const sandbox = (data && data.sandbox) || {};
   const on = sandbox.mode === "on";
   const missing = on && sandbox.bwrap === false;
   const lines = [
-    "OS sandbox for worker jobs: writes only to the task's worktree; plan, reviews and config read-only; .env hidden. " +
-      "Needs bubblewrap (and socat for Claude workers).",
+    "OS sandbox for worker and reviewer jobs: writes only to the task's worktree; plan, reviews and config read-only; .env hidden. " +
+      "Needs bubblewrap (and socat for Claude jobs).",
   ];
   if (missing) lines.push("bwrap is not installed: sudo apt-get install bubblewrap socat");
   lines.push("Click to change");
@@ -464,11 +464,11 @@ function sandboxItem(data) {
   };
 }
 
-/** Quick-pick entries for Change Worker Sandbox…: on or off, the active one marked. */
+/** Quick-pick entries for Change Sandbox…: on or off, the active one marked. */
 function sandboxChoices(current) {
   const on = current === "on";
   return [
-    { label: "On", value: "on", description: on ? "current" : "OS sandbox for worker jobs (bubblewrap)" },
+    { label: "On", value: "on", description: on ? "current" : "OS sandbox for worker and reviewer jobs (bubblewrap)" },
     { label: "Off", value: "off", description: on ? "permission rules only" : "current" },
   ];
 }

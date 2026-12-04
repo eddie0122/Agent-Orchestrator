@@ -554,13 +554,13 @@ function activate(context) {
     await refresh();
   }
 
-  /** Whether worker jobs run in an OS sandbox (bubblewrap, or Claude Code's own sandbox). */
+  /** Whether worker and reviewer jobs run in an OS sandbox (bubblewrap, or Claude Code's own sandbox). */
   async function selectSandbox() {
     const p = project();
     if (!p) return;
     const current = ((store.data && store.data.sandbox) || {}).mode || "off";
     const choice = await vscode.window.showQuickPick(model.sandboxChoices(current), {
-      placeHolder: "Worker OS sandbox (applies from each worker's next job)",
+      placeHolder: "OS sandbox for worker and reviewer jobs (applies from each one's next job)",
       matchOnDescription: true,
     });
     if (!choice) return;

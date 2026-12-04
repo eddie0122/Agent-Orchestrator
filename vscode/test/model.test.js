@@ -421,8 +421,8 @@ test("parseReviewRounds accepts whole numbers from 1 to 50", () => {
 });
 
 const sandboxTooltip = (extra = []) => [
-  "OS sandbox for worker jobs: writes only to the task's worktree; plan, reviews and config read-only; " +
-    ".env hidden. Needs bubblewrap (and socat for Claude workers).",
+  "OS sandbox for worker and reviewer jobs: writes only to the task's worktree; plan, reviews and config read-only; " +
+    ".env hidden. Needs bubblewrap (and socat for Claude jobs).",
   ...extra,
   "Click to change",
 ].join("\n");
@@ -457,7 +457,7 @@ test("sandboxChoices lists On and Off and marks the current one", () => {
     { label: "Off", value: "off", description: "permission rules only" },
   ]);
   assert.deepStrictEqual(model.sandboxChoices("off"), [
-    { label: "On", value: "on", description: "OS sandbox for worker jobs (bubblewrap)" },
+    { label: "On", value: "on", description: "OS sandbox for worker and reviewer jobs (bubblewrap)" },
     { label: "Off", value: "off", description: "current" },
   ]);
   assert.strictEqual(model.sandboxChoices(undefined)[1].description, "current");

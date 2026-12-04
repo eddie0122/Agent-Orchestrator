@@ -220,7 +220,7 @@ Dashboard keys:
 | `t` | the same for a thinking level (the reviewer has one only while a model reviews) |
 | `v` | choose who reviews each round: the planner (the chat) or a model (Claude or opencode); type a name if it is not listed |
 | `L` | change how many review rounds a task gets before aaagent asks you (1–50, from 1–10 or typed) |
-| `S` | turn the worker OS sandbox on or off (it needs bubblewrap) |
+| `S` | turn the OS sandbox for worker and reviewer jobs on or off (it needs bubblewrap) |
 | `B` | git branch mode: current branch, new branch, or new branch + pull request (see Branches and pull requests) |
 | `+` | add a worker, after picking its model |
 | `-` | remove the selected worker, after a y/n question |
@@ -294,7 +294,7 @@ Opus runs these itself. They are also useful for you:
 | `aaagent thinking [<target> [<level>]]` | show, list (`--list`), pick or set the planner, reviewer and worker thinking levels |
 | `aaagent reviewer [<model\|planner\|worker>] [--thinking LEVEL]` | show or set who reviews each round: a model with its own job, or planner (the chat); a worker name copies its model |
 | `aaagent review-rounds [N] [--project] [--json]` | show or set how many implement/fix rounds a task gets before aaagent stops and asks you (1–50) |
-| `aaagent sandbox [on\|off] [--project] [--json]` | show or turn the worker OS sandbox on or off (it needs bubblewrap and socat) |
+| `aaagent sandbox [on\|off] [--project] [--json]` | show or turn the OS sandbox for worker and reviewer jobs on or off (it needs bubblewrap and socat) |
 | `aaagent branch-mode [current\|branch\|pr\|pr-auto\|none] [--json]` | show or set where tasks commit: the current branch, a new branch per chat session, that plus a pull request, that without asking and with a chat restart, or no git at all |
 | `aaagent pr` | finish the open branch: push it, open its pull request and switch back to the base branch (or retry the last failed one) |
 | `aaagent branch-done` | finish the open branch without pushing and switch back to the base branch |
@@ -400,7 +400,7 @@ Code enforces these; they are not just prompt instructions:
 - **Parallel tasks only with disjoint `files:`.** Several tasks may be active in one working tree, but only when every plan declares the files it may change and those lists do not overlap; anything else keeps the working tree to one task. With `[parallel] isolation = "worktree"` each task also gets its own git worktree, and its commit is applied to the branch only after approval.
 - **Your own uncommitted changes stay out of the commit.** Files that were already modified when a task started are listed and excluded from its commit.
 - **Integration check before a pull request.** With `[integration] command` set, `aaagent pr` and `aaagent branch-done` refuse while it fails for the current commit.
-- **Optional OS sandbox.** With `[workers] sandbox = "on"`, workers run inside a sandbox: writes go only to the task's worktree, its git folder and the configured caches (`sandbox_writable`); `plan.md`, reviews, `.aaagent/config.toml` and `lessons.md` are read-only; `.env` files are hidden. opencode workers keep network access; Claude workers' Bash reaches only `sandbox_allowed_domains`. Hiding `.env` conflicts with `[parallel] links` that include `.env`, so set `sandbox_hide = []` if the tests need it. The commit job is not sandboxed. Sandboxed opencode jobs run with `--standalone`, so their tools run inside the sandbox instead of in opencode's shared background service; they therefore start a private opencode server per job, which is slightly slower. It needs `sudo apt-get install bubblewrap socat`. Turn it on or off with `aaagent sandbox on|off`, `S` in the dashboard, or **Change Worker Sandbox…** in VSCode.
+- **Optional OS sandbox.** With `[workers] sandbox = "on"`, worker jobs and a model reviewer's review jobs run inside a sandbox: writes go only to the task's worktree, its git folder and the configured caches (`sandbox_writable`); `plan.md`, reviews, `.aaagent/config.toml` and `lessons.md` are read-only (review jobs cannot change `plan.md` or `report-*.md`); `.env` files are hidden. opencode jobs keep network access; Claude jobs' Bash reaches only `sandbox_allowed_domains`. Hiding `.env` conflicts with `[parallel] links` that include `.env`, so set `sandbox_hide = []` if the tests need it. The commit job, the automatic check command and the planner chat (and so planner reviews) are not sandboxed. Sandboxed opencode jobs run with `--standalone`, so their tools run inside the sandbox instead of in opencode's shared background service; they therefore start a private opencode server per job, which is slightly slower. It needs `sudo apt-get install bubblewrap socat`. Turn it on or off with `aaagent sandbox on|off`, `S` in the dashboard, or **Change Sandbox…** in VSCode.
 - **Escalation:** a failed implement/fix job is retried once on the fallback worker; a failed review is retried once on the reviewer itself, then the round goes back to the planner. After `fallback_after_failed_reviews` rejected reviews in a row (default 2) the task moves to the fallback worker. After `max_review_rounds` rounds without approval (default 3; change it with `aaagent review-rounds`) Opus stops and asks you. A reviewer that finds the plan itself wrong (`plan_problem`) stops the loop instead: the planner revises `plan.md`, the next dispatch is a fix round on the same worker, and plan_problem rounds do not count toward the fallback worker.
 
 Without the sandbox these are permission rules, not a sandbox. Workers run as your user, so treat this like giving a junior developer a shell on the machine.
@@ -419,10 +419,10 @@ extra_args = []                   # Claude Code only: any other claude arguments
 [workers]
 opencode_bin = ""                 # path to opencode; empty = on PATH
 claude_bin = ""                   # path to claude for Claude workers; empty = the chat's
-sandbox = "off"                   # "on" = an OS sandbox for worker jobs (opencode: bubblewrap; Claude: Claude Code's sandbox)
+sandbox = "off"                   # "on" = an OS sandbox for worker and reviewer jobs (opencode: bubblewrap; Claude: Claude Code's sandbox)
 sandbox_writable = ["~/.cache", "~/.npm"]   # extra dirs a sandboxed worker may write
 sandbox_hide = [".env", ".env.*"]           # project files a sandboxed worker cannot read (.env.example stays)
-sandbox_allowed_domains = []                # hosts Claude workers' Bash may reach
+sandbox_allowed_domains = []                # hosts Claude jobs' Bash may reach
 
 [workers.worker1]
 model = "opencode-go/deepseek-v4-pro"   # swap a model

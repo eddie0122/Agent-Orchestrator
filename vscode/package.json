@@ -99,7 +99,7 @@
       { "command": "aaagent.changeWorkerThinking", "title": "Change Thinking Level…", "category": "aaagent", "icon": "$(lightbulb)" },
       { "command": "aaagent.selectReviewer", "title": "Change Reviewer…", "category": "aaagent", "icon": "$(eye)" },
       { "command": "aaagent.selectReviewRounds", "title": "Change Review Rounds…", "category": "aaagent", "icon": "$(history)" },
-      { "command": "aaagent.selectSandbox", "title": "Change Worker Sandbox…", "category": "aaagent", "icon": "$(shield)" },
+      { "command": "aaagent.selectSandbox", "title": "Change Sandbox…", "category": "aaagent", "icon": "$(shield)" },
       { "command": "aaagent.selectBranchMode", "title": "Select Git Branch Mode…", "category": "aaagent", "icon": "$(git-branch)" },
       { "command": "aaagent.changeReviewerThinking", "title": "Change Reviewer Thinking Level…", "category": "aaagent", "icon": "$(lightbulb)" },
       { "command": "aaagent.showReviewer", "title": "Show Reviewer Output", "category": "aaagent", "icon": "$(terminal)" },

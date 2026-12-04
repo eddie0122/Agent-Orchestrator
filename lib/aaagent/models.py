@@ -280,9 +280,9 @@ def set_review_rounds(project: Path, project_scope: bool, value) -> list[str]:
     return notes
 
 
-# -- the worker OS sandbox -----------------------------------------------------
+# -- the OS sandbox (worker and reviewer jobs) ---------------------------------
 
-SANDBOX_ERROR = "the worker sandbox is either on or off"
+SANDBOX_ERROR = "the sandbox is either on or off"
 
 
 def set_sandbox(project: Path, project_scope: bool, value) -> list[str]:
@@ -299,14 +299,14 @@ def set_sandbox(project: Path, project_scope: bool, value) -> list[str]:
         set_toml_value(path, "workers", "sandbox", mode)
     except ValueError as exc:
         raise FlowError(str(exc)) from exc
-    notes = [f"worker sandbox: {mode}  (saved to {path})"]
+    notes = [f"sandbox (workers and reviewer): {mode}  (saved to {path})"]
     if Config.load(project).worker_sandbox != mode:
         notes.append(f"note: {project_config_path(project)} overrides this; "
                      "use --project to change it there")
     if mode == "on" and shutil.which("bwrap") is None:
         notes.append("warning: bwrap is not installed, so sandboxed jobs will fail: "
                      "sudo apt-get install bubblewrap socat")
-    notes.append("applies from each worker's next job")
+    notes.append("applies from each worker's and the reviewer's next job")
     return notes
 
 

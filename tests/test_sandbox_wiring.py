@@ -318,7 +318,7 @@ class DoctorSandboxTest(unittest.TestCase):
         self.config(f'[orchestrator]\nmodel = "{DS}"\n[workers]\nsandbox = "on"\n')
         code, out, _ = self.doctor()
         self.assertEqual(code, 1, out)
-        self.assertTrue(self.line_with(out, "bwrap (worker sandbox)").strip().startswith("FAIL"),
+        self.assertTrue(self.line_with(out, "bwrap (sandbox)").strip().startswith("FAIL"),
                         out)
         self.assertIn("apt-get install bubblewrap", out)
         self.assertIn("some checks failed.", out)
@@ -327,7 +327,7 @@ class DoctorSandboxTest(unittest.TestCase):
         self.config(f'[orchestrator]\nmodel = "{DS}"\n')
         code, out, _ = self.doctor()
         self.assertEqual(code, 0, out)
-        self.assertNotIn("bwrap (worker sandbox)", out)
+        self.assertNotIn("bwrap (sandbox)", out)
         self.assertNotIn("bwrap can create a sandbox", out)
         self.assertNotIn("socat (Claude Code sandbox)", out)
 

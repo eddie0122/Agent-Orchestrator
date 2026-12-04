@@ -386,7 +386,7 @@ test("activate() against a real project", async (t) => {
   const changedRounds = reviewerTree.getChildren().find((n) => n.kind === "rounds");
   assert.strictEqual(reviewerTree.getTreeItem(changedRounds).description, "max 5 per task");
 
-  // Change Worker Sandbox…: pick On and save to this project only.
+  // Change Sandbox…: pick On and save to this project only.
   const sandboxBefore = workersTree.getChildren().find((n) => n.kind === "sandbox");
   assert.strictEqual(workersTree.getTreeItem(sandboxBefore).description, "off");
   rec.quickPicks = [
@@ -398,7 +398,7 @@ test("activate() against a real project", async (t) => {
     /sandbox = "on"/);
   // With bwrap missing the CLI prints a warning instead of the info message; accept either.
   assert.ok(rec.messages.some(([lvl, m]) => (lvl === "info" || lvl === "warning")
-    && /worker sandbox: on/.test(m)), JSON.stringify(rec.messages.slice(-5)));
+    && /sandbox \(workers and reviewer\): on/.test(m)), JSON.stringify(rec.messages.slice(-5)));
   await api.refresh();
   assert.strictEqual(api.store.data.sandbox.mode, "on");
   const sandboxAfter = workersTree.getChildren().find((n) => n.kind === "sandbox");

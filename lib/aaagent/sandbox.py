@@ -1,11 +1,11 @@
-"""Building blocks for an opt-in worker sandbox (nothing calls them yet).
+"""Building blocks for the opt-in OS sandbox (worker and reviewer jobs).
 
-With `[workers] sandbox = "on"`, a later task wraps worker jobs in one of two
-sandboxes. Opencode jobs run under bubblewrap (`bwrap`): `/` is bound read-only, the
-work tree, git metadata, opencode's own data and `[workers] sandbox_writable` are bound
-read-write, and secrets (`.env` files by default) plus the task's plan/review files are
-masked read-only or with `/dev/null`. Claude Code jobs get the equivalent `sandbox`
-settings dict from `claude_sandbox`.
+With `[workers] sandbox = "on"`, `worker.run_job` wraps every worker and reviewer job
+except the commit job in one of two sandboxes. Opencode jobs run under bubblewrap (`bwrap`):
+`/` is bound read-only, the work tree, git metadata, opencode's own data and
+`[workers] sandbox_writable` are bound read-write, and secrets (`.env` files by default)
+plus the task's plan/review files are masked read-only or with `/dev/null`. Claude Code
+jobs get the equivalent `sandbox` settings dict from `claude_sandbox`.
 
 The functions here are pure: they build a command line or a dict and call neither the
 worker nor the dispatch layer, so importing this module creates no import cycle.

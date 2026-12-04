@@ -39,7 +39,7 @@ HELP = [
     ("t", "change a thinking level (the same rows as m)"),
     ("v", "choose who reviews each round: the planner (the chat) or a model"),
     ("L", "change how many review rounds a task gets before aaagent asks you"),
-    ("S", "worker sandbox: on or off (an OS sandbox for worker jobs; needs bubblewrap)"),
+    ("S", "sandbox: on or off (an OS sandbox for worker and reviewer jobs; needs bubblewrap)"),
     ("B", "git mode: current branch, new branch, new branch + pull request (ask or auto), or no git"),
     ("+", "add a worker (pick its model)"),
     ("-", "remove the selected worker (asks first)"),
@@ -787,10 +787,11 @@ class Dashboard:
         """Whether worker jobs run in an OS sandbox (it needs bubblewrap)."""
         now = Config.load(self.project).worker_sandbox
         items = [
-            ("on", "on", "current" if now == "on" else "OS sandbox for worker jobs (bubblewrap)"),
+            ("on", "on",
+             "current" if now == "on" else "OS sandbox for worker and reviewer jobs (bubblewrap)"),
             ("off", "off", "current" if now == "off" else "permission rules only"),
         ]
-        self.ui.picker = Picker("worker sandbox", items, action=("sandbox_pick",))
+        self.ui.picker = Picker("sandbox (workers and reviewer)", items, action=("sandbox_pick",))
 
     def pick_branch_mode(self) -> None:
         """Where tasks commit: the checked-out branch, a new one, a new one plus a PR, or no git."""

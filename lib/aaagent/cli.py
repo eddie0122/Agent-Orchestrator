@@ -227,7 +227,7 @@ def cmd_sandbox(args) -> int:
     if args.mode is not None:
         print("\n".join(models.set_sandbox(project, args.project, args.mode)))
         return 0
-    print(f"worker sandbox: {cfg.worker_sandbox}")
+    print(f"sandbox (workers and reviewer): {cfg.worker_sandbox}")
     if cfg.worker_sandbox == "on" and shutil.which("bwrap") is None:
         print("  bwrap: not installed (sudo apt-get install bubblewrap socat)")
     return 0
@@ -845,7 +845,7 @@ def cmd_doctor(args) -> int:
         good &= login_ok or not claude_needed
     if cfg.worker_sandbox == "on":
         bwrap = shutil.which("bwrap")
-        good &= _check(bool(bwrap), "bwrap (worker sandbox)", "sudo apt-get install bubblewrap")
+        good &= _check(bool(bwrap), "bwrap (sandbox)", "sudo apt-get install bubblewrap")
         if bwrap:
             good &= _check(
                 _run_ok([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
@@ -1038,9 +1038,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="write <project>/.aaagent/config.toml instead of the user config")
     s.set_defaults(func=cmd_review_rounds)
 
-    s = sub.add_parser("sandbox", help="show or turn the worker OS sandbox on or off")
+    s = sub.add_parser("sandbox", help="show or turn the OS sandbox for worker and reviewer "
+                                       "jobs on or off")
     s.add_argument("mode", nargs="?", type=str.lower, metavar="on|off",
-                   help="on = run worker jobs in an OS sandbox (needs bubblewrap); "
+                   help="on = run worker and reviewer jobs in an OS sandbox (needs bubblewrap); "
                         "off = permission rules only")
     s.add_argument("--json", action="store_true",
                    help="machine-readable mode and tool availability")
