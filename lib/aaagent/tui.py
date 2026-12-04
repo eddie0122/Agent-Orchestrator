@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import branching, dispatch, gitutil, killer, models, session, sessions, status, tasks, worker
+from . import branching, dispatch, gitutil, killer, models, session, sessions, status, tasks, worker, worktrees
 from .config import Config, MAX_REVIEW_ROUNDS, MIN_REVIEW_ROUNDS
 from .status import Row
 from .tasks import FlowError
@@ -472,6 +472,21 @@ def git_summary(data: dict | None) -> str:
     return text
 
 
+def task_diff_text(project: Path, task) -> tuple[str, str]:
+    """What the `diff` view shows: a committed task's commit, else its changes.
+
+    Returns the title suffix and the text. The changes come from the task's worktree when it
+    has one, like `aaagent diff`.
+    """
+    state = task.load()
+    commit = state.get("commit")
+    if state.get("status") == "committed" and commit:
+        return f"commit {commit[:12]}", gitutil.show(project, commit)
+    return ("changes since the task started",
+            gitutil.full_diff(worktrees.workdir(project, task), state.get("base_commit"),
+                              task.pathspecs()))
+
+
 def snapshot(project: Path, width: int = 80) -> str:
     """The dashboard's lists as plain text (`aaagent ui --snapshot`)."""
     data = status.status_data(project, Config.load(project))
@@ -563,10 +578,9 @@ class Dashboard:
                 self.ui.view = View(action[2], text.expandtabs(4).splitlines() or ["(empty)"])
             elif name == "diff":
                 task = tasks.find(self.project, action[1])
-                text = gitutil.full_diff(self.project, task.load().get("base_commit"),
-                                         task.pathspecs())
+                suffix, text = task_diff_text(self.project, task)
                 lines = text.expandtabs(4).splitlines() or ["(no changes)"]
-                self.ui.view = View(f"{task.id} / changes since the task started", lines, "diff")
+                self.ui.view = View(f"{task.id} / {suffix}", lines, "diff")
             elif name == "abandon":
                 self.ui.message = dispatch.abandon(self.project, action[1]).splitlines()[0]
                 self.load()
