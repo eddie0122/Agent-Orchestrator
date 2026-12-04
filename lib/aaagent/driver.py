@@ -120,13 +120,18 @@ def _on_signal(signum, frame):
 
 
 def follow(task: tasks.Task, record: dict, proc: subprocess.Popen | None = None,
-           out=sys.stdout) -> int:
-    """Print the driver's log from `record['offset']` until it exits; return its code."""
+           out=sys.stdout, timeout: float | None = None) -> int:
+    """Print the driver's log from `record['offset']` until it exits; return its code.
+
+    With `timeout`, stop following after that many seconds and return 124 instead; the
+    driver keeps running. A driver that finished before the deadline still reports its code.
+    """
     log = Path(record.get("log") or driver_log(task))
     pid = record.get("pid")
     pos = int(record.get("offset") or 0)
     skipped_header = False
     pending = ""
+    deadline = time.monotonic() + timeout if timeout is not None else None
 
     def emit(text: str) -> None:
         """Relay complete log lines; the driver's error lines belong on stderr."""
@@ -198,6 +203,14 @@ def follow(task: tasks.Task, record: dict, proc: subprocess.Popen | None = None,
                 print(f"background dispatch of {task.id} ended without an exit code; "
                       f"see {log}", file=out)
                 return 1
+            if deadline is not None and time.monotonic() >= deadline:
+                dump()
+                flush_pending()
+                seconds = int(timeout)
+                print(f"still running in the background after {seconds}s; "
+                      f"run `aaagent wait {task.id} --timeout {seconds}` to keep following",
+                      file=out)
+                return 124
             time.sleep(worker.poll_seconds(0.5))
     except KeyboardInterrupt:
         dump()

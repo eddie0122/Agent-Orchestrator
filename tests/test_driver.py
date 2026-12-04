@@ -231,6 +231,55 @@ class DriverTest(unittest.TestCase):
         self.assertIn("hello from the driver", buf.getvalue())
         self.assertNotIn("dispatch started", buf.getvalue())
 
+    def test_follow_stops_after_the_timeout_while_the_driver_runs(self):
+        task = self.new_task()
+        log = driver.driver_log(task)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("--- dispatch started 00:00:00 ---\nstill working\n")
+        record = {"pid": os.getpid(), "started": "now", "task": task.id,
+                  "log": str(log), "offset": 0, "args": []}
+        worker.write_json(driver.driver_file(task), record)
+        # The record check `_matches` wants "dispatch <task>" on the command line, so hand
+        # follow a live child process instead; it never signals it, only stops following.
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                 stdin=subprocess.DEVNULL)
+        self.procs.append(child)
+        buf = io.StringIO()
+        started = time.monotonic()
+        self.assertEqual(driver.follow(task, record, child, out=buf, timeout=0.5), 124)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIn("still working", buf.getvalue())
+        self.assertIn("still running in the background", buf.getvalue())
+        self.assertIsNone(child.poll(), "the follower must not touch the driver")
+
+    def test_follow_returns_a_finished_code_even_with_timeout_zero(self):
+        task = self.new_task()
+        log = driver.driver_log(task)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("--- dispatch started 00:00:00 ---\nall done\n")
+        record = {"pid": os.getpid(), "started": "now", "task": task.id,
+                  "log": str(log), "offset": 0, "args": []}
+        worker.write_json(driver.driver_file(task), {**record, "exit_code": 7})
+        buf = io.StringIO()
+        self.assertEqual(driver.follow(task, record, out=buf, timeout=0), 7)
+
+    def test_dispatch_and_wait_stop_following_after_the_timeout(self):
+        os.environ["FAKE_OC_REVIEW_SLEEP"] = "5.0"   # keep the driver alive past the timeout
+        task = self.new_task()
+        started = time.monotonic()
+        code, out = self.run_aaagent(["dispatch", task.id, "--timeout", "1"], timeout=20)
+        self.assertEqual(code, 124, out)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIn("still running in the background", out)
+        record = self.record(task)
+        self.driver_pids.append(record["pid"])
+        self.assertTrue(worker.pid_alive(record["pid"]), "the driver must outlive its follower")
+
+        code, out = self.run_aaagent(["wait", task.id, "--timeout", "1"], timeout=20)
+        self.assertEqual(code, 124, out)
+        self.assertIn("still running in the background", out)
+        self.assertTrue(worker.pid_alive(record["pid"]))
+
     # -- the CLI around it ---------------------------------------------------
 
     def test_stop_idle_leaves_a_worker_with_a_job_alone(self):

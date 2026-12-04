@@ -412,7 +412,8 @@ def cmd_dispatch(args) -> int:
             if args.worker or args.force:
                 print("note: --worker/--force are ignored; the running dispatch keeps its "
                       "own arguments")
-        return driver.follow(task, record, proc, out=sys.stdout)
+        return driver.follow(task, record, proc, out=sys.stdout,
+                             timeout=getattr(args, "timeout", None))
     if not driver_mode:
         return dispatch.dispatch(project, args.task, worker_override=args.worker, force=args.force)
     # The driver itself: main() cannot catch FlowError for us, because finish() must run.
@@ -452,7 +453,8 @@ def cmd_wait(args) -> int:
     task = tasks.find(project, args.task)
     record = driver.running(task)
     if record:
-        return driver.follow(task, record, out=sys.stdout)
+        return driver.follow(task, record, out=sys.stdout,
+                             timeout=getattr(args, "timeout", None))
     return dispatch.wait(project, args.task)
 
 
@@ -773,10 +775,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--force", action="store_true", help="allow a round beyond max_review_rounds")
     s.add_argument("--foreground", action="store_true",
                    help="run the loop in this process instead of a background driver")
+    s.add_argument("--timeout", type=float, default=None,
+                   help="stop following after SECONDS; the dispatch keeps running (exit code 124)")
     s.set_defaults(func=cmd_dispatch)
 
     s = sub.add_parser("wait", help="wait for a task's running job and record the result")
     s.add_argument("task")
+    s.add_argument("--timeout", type=float, default=None,
+                   help="stop following after SECONDS; the dispatch keeps running (exit code 124)")
     s.set_defaults(func=cmd_wait)
 
     s = sub.add_parser("status", help="workers and tasks")
