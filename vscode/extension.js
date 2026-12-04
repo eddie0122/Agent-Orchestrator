@@ -396,9 +396,17 @@ function activate(context) {
     ], { placeHolder: "Save where?" });
     if (!scope) return;
     const out = await cli.exec(p, ["model", target, chosen, ...(scope.project ? ["--project"] : [])]);
-    const text = model.short(out, 300);
+    let text = model.short(out, 300);
+    // `/model` is a Claude Code chat command, and a running chat cannot switch backends:
+    // only offer it when the old and new planner models both run on Claude Code.
+    const claudeModel = (model) => !String(model || "").includes("/");
+    const canApply = target === "planner" && terminals.chat()
+      && claudeModel(current) && claudeModel(chosen);
+    if (target === "planner" && !out.includes("next chat")) {
+      text += " Applies when the next chat starts.";
+    }
     const notable = out.split("\n").some((line) => /^(warning|note):/.test(line.trim()));
-    const buttons = target === "planner" && terminals.chat() ? ["Apply to Current Chat"] : [];
+    const buttons = canApply ? ["Apply to Current Chat"] : [];
     const answer = notable
       ? await vscode.window.showWarningMessage(text, ...buttons)
       : await vscode.window.showInformationMessage(text, ...buttons);

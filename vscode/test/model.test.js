@@ -148,15 +148,29 @@ test("workerItem marks the default and fallback workers", () => {
   assert.strictEqual(fallback.contextValue, "worker.stopped");
 });
 
-test("plannerItem shows the chat's model and thinking level", () => {
-  assert.deepStrictEqual(model.plannerItem({ model: "opus", thinking: "xhigh" }), {
+test("plannerItem shows the chat's model, backend and thinking level", () => {
+  assert.deepStrictEqual(model.plannerItem({ model: "opus", thinking: "xhigh", backend: "claude" }), {
     id: "planner",
     label: "opus",
     description: "xhigh",
-    tooltip: "Planner (the chat): opus\nthinking: xhigh\nClaude models only",
+    tooltip: "Planner (the chat): opus\nruns on: Claude Code\nthinking: xhigh",
     icon: { id: "sparkle" },
     contextValue: "planner",
   });
+  assert.deepStrictEqual(model.plannerItem({ model: "opencode-go/deepseek-v4.1-flash", thinking: "high",
+    backend: "opencode" }), {
+    id: "planner",
+    label: "opencode-go/deepseek-v4.1-flash",
+    description: "opencode",
+    tooltip: "Planner (the chat): opencode-go/deepseek-v4.1-flash\nruns on: opencode\nthinking: not used on opencode",
+    icon: { id: "sparkle" },
+    contextValue: "planner",
+  });
+  // Old status data without a backend infers it from the model's slash.
+  const old = model.plannerItem({ model: "opencode-go/kimi-k3", thinking: "high" });
+  assert.strictEqual(old.description, "opencode");
+  assert.strictEqual(old.tooltip,
+    "Planner (the chat): opencode-go/kimi-k3\nruns on: opencode\nthinking: not used on opencode");
   assert.strictEqual(model.plannerItem({}).description, "default thinking");
   assert.strictEqual(model.plannerItem(undefined).label, "planner");
 });
