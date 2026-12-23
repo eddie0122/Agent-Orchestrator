@@ -32,6 +32,7 @@ class ReviewerTest(unittest.TestCase):
         self.env_backup = dict(os.environ)
         os.environ.update({
             "AAAGENT_OPENCODE_BIN": str(FAKE),
+            "AAAGENT_AGY_BIN": str(Path(self.tmp.name) / "no-agy"),  # never a real agy
             "AAAGENT_USER_CONFIG": str(self.user_config),
             "AAAGENT_PROJECT": str(self.project),
             "CLAUDE_CONFIG_DIR": str(Path(self.tmp.name) / "claude"),

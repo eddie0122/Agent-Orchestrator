@@ -82,6 +82,7 @@ class ModelTest(unittest.TestCase):
         self.env_backup = dict(os.environ)
         os.environ.update({
             "AAAGENT_OPENCODE_BIN": str(FAKE),
+            "AAAGENT_AGY_BIN": str(Path(self.tmp.name) / "no-agy"),  # never a real agy
             "AAAGENT_USER_CONFIG": str(self.user_config),
             "AAAGENT_PROJECT": str(self.project),
             "CLAUDE_CONFIG_DIR": str(Path(self.tmp.name) / "claude"),
@@ -141,7 +142,7 @@ class ModelTest(unittest.TestCase):
         self.assertFalse(any("warning" in n for n in notes))
         self.assertIn("antigravity/gemini-4-neon-high", models.choices(
             Config.load(self.project), models.PLANNER))
-        os.environ.pop("AAAGENT_AGY_BIN", None)
+        os.environ["AAAGENT_AGY_BIN"] = str(Path(self.tmp.name) / "no-agy")
         with mock.patch.object(backends, "find_agy", return_value=None):
             notes = models.set_model(self.project, True, models.PLANNER,
                                      "antigravity/gemini-4-neon-high")

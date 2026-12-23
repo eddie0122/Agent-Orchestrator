@@ -33,6 +33,7 @@ class OpenCodeChatTest(unittest.TestCase):
         self.env_backup = dict(os.environ)
         os.environ.update({
             "AAAGENT_OPENCODE_BIN": str(FAKE_OC),
+            "AAAGENT_AGY_BIN": str(Path(self.tmp.name) / "no-agy"),  # never a real agy
             "AAAGENT_USER_CONFIG": str(Path(self.tmp.name) / "none.toml"),
             "AAAGENT_PROJECT": str(self.project),
             "CLAUDE_CONFIG_DIR": str(Path(self.tmp.name) / "claude"),

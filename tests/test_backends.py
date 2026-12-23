@@ -48,6 +48,7 @@ class BackendTest(unittest.TestCase):
         self.env_backup = dict(os.environ)
         os.environ.update({
             "AAAGENT_OPENCODE_BIN": str(FAKE_OC),
+            "AAAGENT_AGY_BIN": str(Path(self.tmp.name) / "no-agy"),  # never a real agy
             "AAAGENT_CLAUDE_BIN": str(FAKE_CLAUDE),
             "AAAGENT_USER_CONFIG": str(Path(self.tmp.name) / "none.toml"),
             "FAKE_OC_ARGS_LOG": str(self.args_log),
