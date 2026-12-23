@@ -78,9 +78,9 @@ The planner is Claude Opus by default and can run on an opencode model ([opencod
 - Windows 10/11 with Python 3.11+ and Git for Windows (Git Bash is needed for Claude Code's hooks); there are no tmux panes and no OS sandbox on native Windows, so workers run in the background
 - Python 3.11+
 - git and curl
-- a Claude subscription for the planner (Claude Code login) and an OpenCode Go subscription for the workers (opencode login)
+- the coding assistants you choose: Claude Code (`claude`, Claude subscription), Google Antigravity CLI (`agy`, https://antigravity.google/docs/cli/, Antigravity account) and Opencode (`opencode`, OpenCode Go subscription or another opencode provider); `install.sh` can install any of them
+- `opencode` is needed only when a role uses an opencode model; a fresh config generated for only Claude or Google Antigravity does not use opencode models
 - optional: VS Code (local or Remote-SSH)
-- optional: Google Antigravity CLI (`agy`) for Antigravity workers, reviewer or planner: https://antigravity.google/docs/cli/, then `agy login`
 - optional: `gh` (GitHub CLI, logged in) for pull requests
 - optional: `bubblewrap` + `socat` for the sandbox on Linux with opencode jobs; on macOS bubblewrap is Linux-only, so use Claude workers or leave the sandbox off (Claude jobs use Claude Code's own sandbox)
 
@@ -103,15 +103,16 @@ Open a new terminal (or source your shell rc file: `~/.bashrc` on Linux, `~/.zsh
 - **Keep the folder.** The installed `aaagent` command and agents are links into it — move or delete it and they break; re-run `./install.sh` after moving.
 - **Run `install.sh` from the folder** (`./install.sh`). `curl … | bash` of the script alone does not work, because it locates itself and links the checkout's files into `~/.local/bin` and `~/.config/opencode/agents/`.
 
-The installer asks you to log in to OpenCode Go and Claude when needed.
+The installer first asks which coding assistants to set up — Claude (`claude`), Google Antigravity (`agy`) and Opencode (`opencode`) — with checkboxes, installs only the ones you choose if they are missing, then offers a login for each of them that you can skip on its own. A fresh config matches your choice: the planner and workers use models from the assistants you selected, so choosing only Claude or Google Antigravity does not need opencode models. An existing `~/.config/aaagent/config.toml` is never changed.
 
-The installer is safe to re-run. Run `./install.sh --no-tmux` to skip installing tmux, or `./install.sh --no-vscode` to skip the VSCode extension. It:
+The installer is safe to re-run. Flags: `--assistants LIST` (`claude,google,opencode`, `all` or `none`) picks the assistants without the checkboxes, `--no-login` skips the login prompts (the commands to run later are still printed), `--no-tmux` skips installing tmux, and `--no-vscode` skips the VSCode extension. It:
 
 - checks python 3.11+ and git
-- installs opencode and the Claude Code CLI if they are missing, and asks you to log in if needed
+- installs the selected assistants if they are missing, and offers a login for each one
 - installs tmux with apt on Linux (asks for your sudo password) or `brew install tmux` on macOS when Homebrew is present (skip with `--no-tmux`; workers then run in the background)
-- registers the `aaagent-worker`, `aaagent-committer` and `aaagent-reviewer` agents in `~/.config/opencode/agents/`
+- registers the `aaagent-worker`, `aaagent-committer` and `aaagent-reviewer` agents in `~/.config/opencode/agents/` when opencode is selected or installed
 - links `aaagent` into `~/.local/bin` and adds it to PATH in `~/.bashrc` (Linux), `~/.zshrc` (macOS zsh) or `~/.bash_profile` (macOS bash)
+- writes a config matching your selection if there is none yet
 - builds and installs the VSCode extension (skip it with `--no-vscode`; on macOS the VS Code app bundle's `code` CLI is found automatically)
 - runs `aaagent doctor`
 
@@ -129,14 +130,9 @@ cd Agent-Orchestrator
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Add `-NoVscode` to skip the VSCode extension: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -NoVscode`. Open a new terminal and check with `aaagent doctor`. The script checks Python 3.11+ and git, installs Claude Code if it is missing, copies the opencode worker agents into `%USERPROFILE%\.config\opencode\agents\`, writes `%USERPROFILE%\.local\bin\aaagent.cmd` (which calls `python -X utf8 <repo>\bin\aaagent`), adds that folder to the user PATH, builds and installs the VSCode extension, and runs `aaagent doctor`. Keep the checkout folder: `aaagent.cmd` points into it.
+`install.ps1` asks the same way which coding assistants to set up — Claude, Google Antigravity (`agy`) and Opencode — installs only the ones you choose if they are missing, offers a login for each that you can skip, and writes a matching config if none exists (an existing config is never changed). Flags: `-Assistants "claude,google,opencode"` (also `all` or `none`; quote the list in PowerShell) to choose without the prompt, `-SkipLogin` to skip the login prompts, and `-NoVscode` to skip the VSCode extension, for example `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Assistants "claude,opencode" -SkipLogin -NoVscode`. Open a new terminal and check with `aaagent doctor`. The script checks Python 3.11+ and git, installs the selected assistants, copies the opencode worker agents into `%USERPROFILE%\.config\opencode\agents\` when opencode is selected or installed, writes `%USERPROFILE%\.local\bin\aaagent.cmd` (which calls `python -X utf8 <repo>\bin\aaagent`), adds that folder to the user PATH, builds and installs the VSCode extension, and runs `aaagent doctor`. Keep the checkout folder: `aaagent.cmd` points into it.
 
-opencode is installed separately (the script only prints how to install it):
-
-```powershell
-npm install -g @opencode/cli
-opencode auth login
-```
+With npm present, Opencode is installed with `npm install -g @opencode/cli`; without npm the script prints that command so you can install it yourself (then run `opencode auth login`).
 
 To update, run `git pull` in the checkout and run `powershell -ExecutionPolicy Bypass -File .\install.ps1` again. `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1` removes the launcher, the copied agents and the VSCode extension; it leaves your config (`%USERPROFILE%\.config\aaagent`), the user PATH entry and your logins alone.
 
@@ -531,9 +527,9 @@ opencode's shell tool has no background mode, so the chat dispatches with `aaage
 
 Set `aaagent model planner antigravity/<slug>` (or `[orchestrator] model` in Configuration) to run the planner chat on Google Antigravity; `agy models` lists the slugs. The chat opens `agy` interactively in the same place the Claude chat opens (a tmux pane, a plain terminal, or the VS Code chat terminal). If `[orchestrator] thinking` is set, it is passed as `agy --effort`.
 
-aaagent writes a per-project custom agent to `~/.gemini/config/agents/aaagent-<project>-<hash>/` (`agent.md` and `hooks.json`) instead of inside the project: custom agents inside a project require workspace trust. A PreToolUse hook and `--settings` permission rules keep the planner's edits inside `.aaagent/` and deny the git commands that workers need to run themselves. The chat is recorded in `.aaagent/chat.json` and `.aaagent/sessions.json` with `backend: "antigravity"`, and `aaagent -c` or `aaagent --session <id>` resumes the Antigravity conversation; `aaagent sessions delete` only forgets the aaagent session and keeps the Antigravity conversation. Removing that generated agent folder is safe while no Antigravity chat for this project is open — the next chat writes it again.
+aaagent writes a per-project custom agent to `~/.gemini/config/agents/aaagent-<project>-<hash>/` (`agent.md` and `hooks.json`) instead of inside the project: custom agents inside a project require workspace trust. The generated agent lists its tools (`read_file, write_file, edit_file, run_command, search_web`), because `agy` gives a custom agent without that list no edit or command tools (checked with agy 1.6.3). A PreToolUse hook and `--settings` permission rules keep the planner's edits inside `.aaagent/` and deny the git commands that workers need to run themselves. The chat is recorded in `.aaagent/chat.json` and `.aaagent/sessions.json` with `backend: "antigravity"`, and `aaagent -c` or `aaagent --session <id>` resumes the Antigravity conversation; `aaagent sessions delete` only forgets the aaagent session and keeps the Antigravity conversation. Removing that generated agent folder is safe while no Antigravity chat for this project is open — the next chat writes it again.
 
-This integration was built from Google's `agy` documentation and tested against a stand-in for `agy`, so report problems with a real `agy` version.
+This integration was built from Google's `agy` documentation and tested against a stand-in for `agy`; the generated agent's tool list was checked with a real `agy` 1.6.3. Please report problems with a real `agy`, especially other versions.
 
 ### Sessions
 
@@ -759,4 +755,4 @@ python3 vscode/build_vsix.py               # → vscode/dist/local.aaagent-<vers
 
 `AAAGENT_POLL_SECONDS` shortens the daemon and dispatch polling interval and is meant for tests. The same test commands run on Linux and macOS. On macOS, aaagent also finds `opencode` and `claude` in common install locations (`~/.opencode/bin`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`) when launched from an editor with a minimal PATH.
 
-GitHub Actions runs the tests in `.github/workflows/tests.yml` on Linux, macOS and Windows (Python 3.11 and 3.13). Linux and macOS run the full Python suite, all Node tests and the extension build; Windows runs `test_compat`, `test_windows_runtime`, `test_windows_install`, `test_windows_smoke`, `node --test vscode/test/cli.test.js`, the extension build and a CLI smoke test, because many Python tests start fake tools as shebang scripts, which Windows cannot execute.
+GitHub Actions runs the tests in `.github/workflows/tests.yml` on Linux, macOS and Windows (Python 3.11 and 3.13). Linux and macOS run the full Python suite, all Node tests and the extension build; Windows runs `test_compat`, `test_windows_runtime`, `test_windows_install`, `test_windows_smoke`, `test_installer`, `node --test vscode/test/cli.test.js`, the extension build, a CLI smoke test and `install.ps1` twice with `-Assistants none -SkipLogin -NoVscode`, because many Python tests start fake tools as shebang scripts, which Windows cannot execute.

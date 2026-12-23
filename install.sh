@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # aaagent one-shot installer. Safe to re-run.
-#   ./install.sh            install everything that is missing
-#   ./install.sh --no-tmux  skip installing tmux
-#   ./install.sh --no-vscode  skip installing the VSCode extension
+#   ./install.sh                    ask which assistants to install, then install what is missing
+#   ./install.sh --assistants LIST  choose assistants (claude,google,opencode, all, none)
+#   ./install.sh --no-login         skip the login prompts
+#   ./install.sh --no-tmux          skip installing tmux
+#   ./install.sh --no-vscode        skip installing the VSCode extension
+#   ./install.sh -h                 show this help
 set -euo pipefail
 
 IS_MACOS=0
@@ -14,13 +17,31 @@ OC_AGENTS="$HOME/.config/opencode/agents"
 AAAGENT_CONFIG_DIR="$HOME/.config/aaagent"
 WANT_TMUX=1
 WANT_VSCODE=1
-for arg in "$@"; do
-  case "$arg" in
+WANT_LOGIN=1
+ASSISTANTS_FLAG=""
+bad_assistants_value() {
+  echo "--assistants requires a value (claude,google,opencode, all, none)" >&2
+  exit 2
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
     --no-tmux) WANT_TMUX=0 ;;
     --no-vscode) WANT_VSCODE=0 ;;
-    -h|--help) sed -n '2,5p' "$0"; exit 0 ;;
-    *) echo "unknown option: $arg" >&2; exit 2 ;;
+    --no-login) WANT_LOGIN=0 ;;
+    --assistants=*)
+      ASSISTANTS_FLAG="${1#--assistants=}"
+      case "$ASSISTANTS_FLAG" in ""|--*) bad_assistants_value ;; esac
+      ;;
+    --assistants)
+      [ $# -ge 2 ] || bad_assistants_value
+      ASSISTANTS_FLAG="$2"
+      case "$ASSISTANTS_FLAG" in ""|--*) bad_assistants_value ;; esac
+      shift
+      ;;
+    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
@@ -31,11 +52,40 @@ interactive() { [ -t 0 ] && [ -t 1 ]; }
 realpath_portable() {
   python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
 }
-STEP=0; STEPS=9
+STEP=0; STEPS=10
 step() { STEP=$((STEP + 1)); bold "$STEP/$STEPS $*"; }
+assistant_info() {
+  case "$1" in
+    claude)   BIN="claude";   LABEL="Claude";   URL="https://claude.ai/install.sh"; LOGIN_CMD="claude auth login" ;;
+    google)   BIN="agy";      LABEL="Google";   URL="https://antigravity.google/cli/install.sh"; LOGIN_CMD="agy login" ;;
+    opencode) BIN="opencode"; LABEL="Opencode"; URL="https://opencode.ai/install"; LOGIN_CMD="opencode auth login" ;;
+  esac
+}
+installed_list() {
+  INSTALLED=""
+  for _pair in claude:claude agy:google opencode:opencode; do
+    _name="${_pair%%:*}"
+    _assistant="${_pair#*:}"
+    if command -v "$_name" >/dev/null; then
+      case "$INSTALLED" in
+        "") INSTALLED="$_assistant" ;;
+        *) INSTALLED="$INSTALLED,$_assistant" ;;
+      esac
+    fi
+  done
+}
+logged_in() {
+  case "$1" in
+    claude)   "$BIN" auth status 2>/dev/null </dev/null | grep -q '"loggedIn": true' ;;
+    google)   "$BIN" login --status </dev/null >/dev/null 2>&1 ;;
+    opencode) "$BIN" auth list 2>/dev/null </dev/null | grep -q "OpenCode Go" ;;
+    *) return 1 ;;
+  esac
+}
 export PATH="$BIN_DIR:$HOME/.opencode/bin:$PATH"
 if [ "$IS_MACOS" = 1 ]; then
-  for _dir in /opt/homebrew/bin /usr/local/bin; do
+  # AAAGENT_INSTALL_BREW_DIRS lets tests hide the machine's real tools.
+  for _dir in ${AAAGENT_INSTALL_BREW_DIRS-/opt/homebrew/bin /usr/local/bin}; do
     case ":$PATH:" in
       *":$_dir:"*) ;;
       *) if [ -d "$_dir" ]; then PATH="$PATH:$_dir"; fi ;;
@@ -52,45 +102,82 @@ command -v git >/dev/null || die "git is required"
 ok "$(git --version)"
 command -v curl >/dev/null || die "curl is required"
 
-step "opencode (workers)"
-if ! command -v opencode >/dev/null; then
-  echo "  installing opencode…"
-  curl -fsSL https://opencode.ai/install | bash
-  export PATH="$HOME/.opencode/bin:$PATH"
+step "choose coding assistants"
+installed_list
+set -- select "--installed=$INSTALLED"
+if [ -n "$ASSISTANTS_FLAG" ]; then
+  set -- "$@" "--assistants=$ASSISTANTS_FLAG"
 fi
-command -v opencode >/dev/null || die "opencode install failed"
-ok "opencode $(opencode --version 2>/dev/null)"
-if opencode auth list 2>/dev/null | grep -q "OpenCode Go"; then
-  ok "logged in to OpenCode Go"
-elif interactive; then
-  echo "  log in to your OpenCode Go subscription:"
-  opencode auth login || warn "login not completed; run 'opencode auth login' later"
+rc=0
+SELECTED="$(PYTHONPATH="$ROOT/lib" python3 -m aaagent.installer "$@")" || rc=$?
+if [ "$rc" = 130 ]; then
+  echo "cancelled; nothing was installed" >&2
+  exit 130
+elif [ "$rc" != 0 ]; then
+  exit "$rc"
+fi
+if [ -n "$SELECTED" ]; then
+  ok "selected: $SELECTED"
 else
-  warn "not logged in to OpenCode Go; run 'opencode auth login'"
+  ok "none selected"
 fi
 
-step "Claude Code CLI (orchestrator)"
-if command -v claude >/dev/null; then
-  ok "claude $(claude --version 2>/dev/null | head -1)"
-else
-  echo "  installing Claude Code (native installer)…"
-  if curl -fsSL https://claude.ai/install.sh | bash; then
-    ok "claude $("$BIN_DIR/claude" --version 2>/dev/null | head -1)"
-  else
-    warn "native install failed; aaagent will fall back to the VSCode extension's bundled claude if present"
+step "install the selected assistants"
+for name in claude google opencode; do
+  case ",$SELECTED," in *,"$name",*) ;; *) continue ;; esac
+  assistant_info "$name"
+  if command -v "$BIN" >/dev/null; then
+    ok "$BIN $("$BIN" --version 2>/dev/null | head -1)"
+    continue
   fi
-fi
-CLAUDE_BIN="$(command -v claude || true)"
-if [ -n "$CLAUDE_BIN" ]; then
-  if "$CLAUDE_BIN" auth status 2>/dev/null | grep -q '"loggedIn": true'; then
-    ok "logged in to Claude"
-  elif interactive; then
-    echo "  log in with your Claude subscription:"
-    "$CLAUDE_BIN" auth login || warn "login not completed; run 'claude auth login' later"
-  else
-    warn "not logged in to Claude; run 'claude auth login'"
+  echo "  installing $LABEL ($BIN)…"
+  installed_ok=0
+  if curl -fsSL "$URL" | bash; then
+    hash -r
+    if command -v "$BIN" >/dev/null; then installed_ok=1; fi
   fi
-fi
+  if [ "$installed_ok" = 1 ]; then
+    ok "$BIN $("$BIN" --version 2>/dev/null | head -1)"
+  else
+    warn "could not install $BIN; install it by hand: curl -fsSL $URL | bash"
+    if [ "$name" = claude ]; then
+      warn "aaagent will fall back to the VSCode extension's bundled claude if present"
+    fi
+  fi
+done
+
+step "log in to the selected assistants"
+for name in claude google opencode; do
+  case ",$SELECTED," in *,"$name",*) ;; *) continue ;; esac
+  assistant_info "$name"
+  if ! command -v "$BIN" >/dev/null; then
+    warn "$BIN not found; run '$LOGIN_CMD' after installing it"
+    continue
+  fi
+  if logged_in "$name"; then
+    ok "logged in to $LABEL"
+    continue
+  fi
+  do_login=0
+  if [ "$WANT_LOGIN" = 1 ] && interactive; then
+    printf '  Log in to %s now? [Y/n] ' "$LABEL"
+    answer=""
+    if IFS= read -r answer; then
+      case "$answer" in
+        ""|[yY]|[yY][eE][sS]) do_login=1 ;;
+      esac
+    fi
+  fi
+  if [ "$do_login" = 1 ]; then
+    case "$name" in
+      claude)   "$BIN" auth login ;;
+      google)   "$BIN" login ;;
+      opencode) "$BIN" auth login ;;
+    esac && ok "logged in to $LABEL" || warn "login not completed; run '$LOGIN_CMD' later"
+  else
+    warn "not logged in to $LABEL; run '$LOGIN_CMD' later"
+  fi
+done
 
 step "tmux (shows workers next to the chat)"
 if command -v tmux >/dev/null; then
@@ -129,13 +216,21 @@ if [ -f "$OLD_CONFIG_DIR/config.toml" ] && [ ! -f "$AAAGENT_CONFIG_DIR/config.to
 fi
 [ "$cleaned" = 1 ] || ok "nothing to clean up"
 
+WANT_OPENCODE=0
+case ",$SELECTED," in *,opencode,*) WANT_OPENCODE=1 ;; esac
+if [ "$WANT_OPENCODE" = 0 ] && command -v opencode >/dev/null; then WANT_OPENCODE=1; fi
+
 step "worker agents for opencode"
-mkdir -p "$OC_AGENTS"
-for f in "$ROOT"/opencode/agents/*.md; do
-  ln -sfn "$f" "$OC_AGENTS/$(basename "$f")"
-  ok "$(basename "$f" .md) → $OC_AGENTS"
-done
-opencode reload >/dev/null 2>&1 || true
+if [ "$WANT_OPENCODE" = 1 ]; then
+  mkdir -p "$OC_AGENTS"
+  for f in "$ROOT"/opencode/agents/*.md; do
+    ln -sfn "$f" "$OC_AGENTS/$(basename "$f")"
+    ok "$(basename "$f" .md) → $OC_AGENTS"
+  done
+  opencode reload >/dev/null 2>&1 || true
+else
+  ok "skipped (opencode is not selected)"
+fi
 
 step "aaagent command"
 mkdir -p "$BIN_DIR"
@@ -161,30 +256,15 @@ if ! grep -qF "$MARK" "$RC_FILE" 2>/dev/null; then
 fi
 
 step "configuration"
-mkdir -p "$AAAGENT_CONFIG_DIR"
-if [ ! -f "$AAAGENT_CONFIG_DIR/config.toml" ]; then
-  cat > "$AAAGENT_CONFIG_DIR/config.toml" <<'EOF'
-# aaagent user config. Only put overrides here; every option and its default
-# is listed in config.default.toml in the aaagent folder.
-#
-# [orchestrator]
-# model = "opus"
-#
-# [workers.worker1]
-# model = "opencode-go/deepseek-v4.1-flash"
-#
-# [workers.worker2]
-# model = "opencode-go/glm-5.3-flash"
-#
-# [flow]
-# default_worker = "worker1"
-# fallback_worker = "worker2"
-# max_review_rounds = 3
-# Workers are generic slots; add and remove them with `aaagent workers add|remove`.
-EOF
-  ok "created $AAAGENT_CONFIG_DIR/config.toml"
+installed_list
+rc=0
+CONFIG_OUT="$(PYTHONPATH="$ROOT/lib" python3 -m aaagent.installer init-config \
+  --config="$AAAGENT_CONFIG_DIR/config.toml" --selected="$SELECTED" \
+  --installed="$INSTALLED")" || rc=$?
+if [ "$rc" = 0 ]; then
+  ok "$CONFIG_OUT"
 else
-  ok "kept existing $AAAGENT_CONFIG_DIR/config.toml"
+  warn "could not create $AAAGENT_CONFIG_DIR/config.toml; run 'PYTHONPATH=$ROOT/lib python3 -m aaagent.installer init-config --config=$AAAGENT_CONFIG_DIR/config.toml' later"
 fi
 
 step "VSCode extension"
