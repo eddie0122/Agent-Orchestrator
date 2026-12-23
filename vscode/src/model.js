@@ -796,17 +796,41 @@ function localUriPath(p) {
   return text;
 }
 
+/** A key for comparing paths: Windows paths ignore case and `/` vs `\`. */
+function pathKey(p, platform = process.platform) {
+  const text = String(p || "");
+  if (platform !== "win32") return text;
+  const norm = text.replace(/\//g, "\\");
+  return (norm.length > 3 ? norm.replace(/\\+$/, "") : norm).toLowerCase();
+}
+
+/** Whether `a` and `b` name the same path (case-insensitive on Windows). */
+function samePath(a, b, platform = process.platform) {
+  return pathKey(a, platform) === pathKey(b, platform);
+}
+
+/** Whether `child` is `parent` or inside it (case-insensitive on Windows). */
+function pathWithin(child, parent, platform = process.platform) {
+  const p = pathKey(parent, platform);
+  const c = pathKey(child, platform);
+  if (!p || !c) return false;
+  if (c === p) return true;
+  const sep = platform === "win32" ? "\\" : path.sep;
+  return c.startsWith(p.endsWith(sep) ? p : p + sep);
+}
+
 /** Path of `file` relative to `project`, or null when outside (resolving symlinks as a fallback). */
-function projectRelative(project, file) {
-  const inside = (rel) => !!rel && !path.isAbsolute(rel) &&
-    rel !== ".." && !rel.startsWith(".." + path.sep);
-  const rel = path.relative(project, file);
-  if (inside(rel)) return rel;
+function projectRelative(project, file, platform = process.platform) {
+  const p = platform === "win32" ? path.win32 : path;
+  const inside = (rel) => !!rel && !p.isAbsolute(rel) &&
+    rel !== ".." && !rel.startsWith(".." + p.sep);
+  const rel = p.relative(project, file);
+  if (inside(rel) && (platform !== "win32" || pathWithin(file, project, platform))) return rel;
   try {
     // Resolve only the file's directory: an image symlinked into the project stays inside.
     const realProject = fs.realpathSync(project);
-    const realFile = path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
-    const realRel = path.relative(realProject, realFile);
+    const realFile = p.join(fs.realpathSync(p.dirname(file)), p.basename(file));
+    const realRel = p.relative(realProject, realFile);
     return inside(realRel) ? realRel : null;
   } catch (err) {
     return null;
@@ -822,5 +846,5 @@ module.exports = {
   sandboxItem, sandboxChoices,
   BRANCH_MODES, gitItem, branchModeChoices,
   IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_FILE_BYTES, sniffImage, attachmentName, fileAttachmentName,
-  isImagePath, localUriPath, projectRelative, duration, QUIET_WARN_SECONDS,
+  isImagePath, localUriPath, samePath, pathWithin, projectRelative, duration, QUIET_WARN_SECONDS,
 };

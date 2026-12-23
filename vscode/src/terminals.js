@@ -2,6 +2,7 @@
 // The chat and worker terminals. Each runs `aaagent` directly (no shell), so nothing needs quoting.
 
 const vscode = require("vscode");
+const { launcher } = require("./cli");
 const model = require("./model");
 
 const CHAT_NAME = "aaagent: chat";
@@ -60,6 +61,7 @@ class Terminals {
    */
   async ensureWorkers(project, { reveal = false } = {}) {
     const bin = this.cli.require();
+    const l = launcher(bin);
     const data = this.store.data || {};
     const workers = data.workers || [];
     const review = data.review;
@@ -85,8 +87,8 @@ class Terminals {
       }
       const options = {
         name: workerName(w.name),
-        shellPath: bin,
-        shellArgs: ["logs", "-f", "-n", "40", w.name],
+        shellPath: l.file,
+        shellArgs: [...l.args, "logs", "-f", "-n", "40", w.name],
         cwd: project,
         env: this.env(project),
         iconPath: new vscode.ThemeIcon("server-process"),
@@ -113,6 +115,7 @@ class Terminals {
       return existing;
     }
     const bin = this.cli.require();
+    const l = launcher(bin);
     await this.ensureWorkers(project);
     const where = vscode.workspace.getConfiguration("aaagent").get("chatLocation", "editor");
     const args = ["start", "--no-workers"];
@@ -121,8 +124,8 @@ class Terminals {
     if (firstPrompt) args.push(firstPrompt);
     const term = vscode.window.createTerminal({
       name: CHAT_NAME,
-      shellPath: bin,
-      shellArgs: args,
+      shellPath: l.file,
+      shellArgs: [...l.args, ...args],
       cwd: project,
       env: this.chatEnv(project),
       iconPath: new vscode.ThemeIcon("hubot"),

@@ -847,3 +847,23 @@ test("projectRelative handles ordinary paths, prefixes, and symlinked projects",
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("path comparisons fold case and separators on Windows only", () => {
+  assert.strictEqual(model.samePath("C:\\Repo\\Proj", "c:/repo/proj/", "win32"), true);
+  assert.strictEqual(model.samePath("/a/b", "/a/B", "linux"), false);
+  assert.strictEqual(model.samePath("/a/b", "/a/b", "darwin"), true);
+  assert.strictEqual(model.pathWithin("c:\\repo\\proj\\sub", "C:\\Repo\\Proj", "win32"), true);
+  assert.strictEqual(model.pathWithin("c:\\repo\\proj", "C:\\Repo\\Proj", "win32"), true);
+  assert.strictEqual(model.pathWithin("C:\\Repo\\Proj-2", "C:\\Repo\\Proj", "win32"), false);
+  assert.strictEqual(model.pathWithin("/a/b/c", "/a/b"), true);
+  assert.strictEqual(model.pathWithin("/a/bc", "/a/b"), false);
+  assert.strictEqual(model.pathWithin("/a/b", "/a/B"), false);
+});
+
+test("projectRelative compares Windows paths case-insensitively", () => {
+  assert.strictEqual(model.projectRelative("C:\\proj", "c:\\proj\\a\\b.py", "win32"), "a\\b.py");
+  assert.strictEqual(model.projectRelative("c:\\proj", "C:\\proj\\..foo", "win32"), "..foo");
+  assert.strictEqual(model.projectRelative("C:\\proj", "C:\\proj-2\\a", "win32"), null);
+  assert.strictEqual(model.projectRelative("C:\\proj", "c:\\other\\a", "win32"), null);
+  assert.strictEqual(model.projectRelative("C:\\proj", "C:\\proj", "win32"), null);
+});

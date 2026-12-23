@@ -15,8 +15,9 @@ class CliError extends Error {
   }
 }
 
-function isExecutable(p) {
+function isExecutable(p, platform = process.platform) {
   try {
+    if (platform === "win32") return fs.statSync(p).isFile();
     fs.accessSync(p, fs.constants.X_OK);
     return fs.statSync(p).isFile();
   } catch {
@@ -25,18 +26,50 @@ function isExecutable(p) {
 }
 
 /** Resolve the aaagent binary: explicit setting, ~/.local/bin, then PATH. */
-function findAaagent(configured) {
+function findAaagent(configured, platform = process.platform) {
   const home = os.homedir();
+  const name = platform === "win32" ? "aaagent.cmd" : "aaagent";
   if (configured) {
     const p = configured.startsWith("~") ? path.join(home, configured.slice(1)) : configured;
-    return isExecutable(p) ? p : null;
+    if (isExecutable(p, platform)) return p;
+    if (platform === "win32" && !/\.cmd$/i.test(p) && isExecutable(p + ".cmd", platform)) return p + ".cmd";
+    return null;
   }
-  const local = path.join(home, ".local", "bin", "aaagent");
-  if (isExecutable(local)) return local;
+  const local = path.join(home, ".local", "bin", name);
+  if (isExecutable(local, platform)) return local;
   for (const dir of (process.env.PATH || "").split(path.delimiter)) {
-    if (dir && isExecutable(path.join(dir, "aaagent"))) return path.join(dir, "aaagent");
+    if (dir && isExecutable(path.join(dir, name), platform)) return path.join(dir, name);
   }
   return null;
+}
+
+/**
+ * How to start `bin` without a shell. On Windows a `.cmd` is a two-line launcher that
+ * names python and the `bin/aaagent` script; Node cannot execFile a `.cmd` itself, and
+ * cmd.exe would mangle prompts, so start Python directly.
+ */
+function launcher(bin, platform = process.platform) {
+  if (platform !== "win32") return { file: bin, args: [] };
+  if (/\.cmd$/i.test(bin)) {
+    let text;
+    try {
+      text = fs.readFileSync(bin, "utf8");
+    } catch (err) {
+      throw new CliError(`could not read ${bin}; run install.ps1 again`, { kind: "notFound" });
+    }
+    const match = text.match(/^"([^"]+)"\s+-X\s+utf8\s+"([^"]+)"\s+%\*\s*$/m);
+    if (!match) {
+      throw new CliError(`${bin} is not an aaagent launcher; run install.ps1 again`, { kind: "notFound" });
+    }
+    return { file: match[1], args: ["-X", "utf8", match[2]] };
+  }
+  return { file: "python", args: ["-X", "utf8", bin] };
+}
+
+/** One command line for `cmd.exe /d /k`, keeping quotes around paths with spaces. */
+function cmdCommandLine(file, args) {
+  const quote = (s) => (/[\s"]/.test(String(s)) ? `"${String(s).replace(/"/g, '""')}"` : String(s));
+  return `"${[file, ...args].map(quote).join(" ")}"`;
 }
 
 function cleanEnv() {
@@ -47,7 +80,15 @@ function cleanEnv() {
 
 function run(bin, args, cwd, { timeout = 20000 } = {}) {
   return new Promise((resolve, reject) => {
-    cp.execFile(bin, args, { cwd, env: cleanEnv(), timeout, maxBuffer: 32 * 1024 * 1024 },
+    let l;
+    try {
+      l = launcher(bin);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    cp.execFile(l.file, [...l.args, ...args],
+      { cwd, env: cleanEnv(), timeout, maxBuffer: 32 * 1024 * 1024, windowsHide: true },
       (err, stdout, stderr) => {
         if (err) {
           const msg = (stderr || err.message || "").trim();
@@ -89,4 +130,4 @@ class Cli {
   }
 }
 
-module.exports = { Cli, CliError, findAaagent };
+module.exports = { Cli, CliError, findAaagent, launcher, cmdCommandLine };

@@ -3,7 +3,7 @@
   "publisher": "local",
   "displayName": "aaagent",
   "description": "Chat with Claude as the planner; a reviewer (the planner or any model) checks each round, and opencode or Claude workers implement and commit.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "UNLICENSED",
   "private": true,
   "engines": {
@@ -72,7 +72,7 @@
       },
       {
         "view": "aaagent.tasks",
-        "contents": "The aaagent command was not found. Run install.sh in the aaagent folder, or set its path in the settings.\n[Open Settings](command:workbench.action.openSettings?%5B%22aaagent.path%22%5D)",
+        "contents": "The aaagent command was not found. Run install.sh (macOS/Linux) or install.ps1 (Windows) in the aaagent folder, or set its path in the settings.\n[Open Settings](command:workbench.action.openSettings?%5B%22aaagent.path%22%5D)",
         "when": "aaagent.state == noCli"
       },
       {
@@ -199,7 +199,7 @@
         "aaagent.path": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to the `aaagent` command. Empty = `~/.local/bin/aaagent`, then `PATH`."
+          "markdownDescription": "Path to the `aaagent` command. Empty = `~/.local/bin/aaagent` (`aaagent.cmd` on Windows), then `PATH`. Set up by `install.sh` on macOS/Linux or `install.ps1` on Windows."
         },
         "aaagent.chatLocation": {
           "type": "string",

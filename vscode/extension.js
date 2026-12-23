@@ -7,7 +7,7 @@ const path = require("path");
 const vscode = require("vscode");
 
 const { AttachPanel } = require("./src/attach");
-const { Cli } = require("./src/cli");
+const { Cli, cmdCommandLine, launcher } = require("./src/cli");
 const { DiffProvider, SCHEME } = require("./src/diff");
 const { LocalFetcher } = require("./src/fetch");
 const model = require("./src/model");
@@ -16,7 +16,7 @@ const { SessionsProvider, TasksProvider, WorkersProvider, PlannerProvider, Revie
 
 const STATE_MESSAGES = {
   noFolder: "Open a folder to use aaagent.",
-  noCli: "The aaagent command was not found. Run install.sh in the aaagent folder, or set aaagent.path.",
+  noCli: "The aaagent command was not found. Run install.sh (macOS/Linux) or install.ps1 (Windows) in the aaagent folder, or set aaagent.path.",
   noRepo: "This folder is not a git repository.",
   error: "aaagent status failed.",
 };
@@ -72,7 +72,7 @@ function activate(context) {
   let fetcher = null;
   let watchedProject = null;
   function watch(project) {
-    if (project === watchedProject) return;
+    if (model.samePath(project, watchedProject)) return;
     if (watcher) watcher.dispose();
     if (fetchWatcher) fetchWatcher.dispose();
     if (newChatWatcher) newChatWatcher.dispose();
@@ -227,7 +227,7 @@ function activate(context) {
       } else {
         try {
           const data = await cli.status(folder);
-          const prev = store.data && store.data.project === data.project ? store.data : null;
+          const prev = store.data && model.samePath(store.data.project, data.project) ? store.data : null;
           store.data = data;
           store.error = null;
           state = "ready";
@@ -269,7 +269,7 @@ function activate(context) {
 
   sub(vscode.workspace.onDidChangeWorkspaceFolders(scheduleRefresh));
   sub(vscode.window.onDidChangeActiveTextEditor(() => {
-    if (store.data && currentFolder() && !currentFolder().startsWith(store.data.project)) scheduleRefresh();
+    if (store.data && currentFolder() && !model.pathWithin(currentFolder(), store.data.project)) scheduleRefresh();
   }));
   sub(vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration("aaagent")) scheduleRefresh();
@@ -935,9 +935,16 @@ function activate(context) {
 
   command("aaagent.doctor", async () => {
     const bin = cli.require();
+    let shellPath = "/bin/sh";
+    let shellArgs = ["-c", `"$0" doctor; printf '\\nPress Enter to close.'; read _`, bin];
+    if (process.platform === "win32") {
+      const l = launcher(bin);
+      shellPath = process.env.ComSpec || "cmd.exe";
+      shellArgs = `/d /k ${cmdCommandLine(l.file, [...l.args, "doctor"])}`;
+    }
     const term = vscode.window.createTerminal({
-      name: "aaagent: doctor", shellPath: "/bin/sh",
-      shellArgs: ["-c", `"$0" doctor; printf '\\nPress Enter to close.'; read _`, bin],
+      name: "aaagent: doctor", shellPath,
+      shellArgs,
       cwd: currentFolder() || os.homedir(),
     });
     term.show();
