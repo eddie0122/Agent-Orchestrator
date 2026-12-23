@@ -12,12 +12,13 @@ import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
-from aaagent import cli, driver, tasks, worker  # noqa: E402
+from aaagent import cli, driver, proc, tasks, worker  # noqa: E402
 from aaagent.config import REVIEWER, Config, project_config_path  # noqa: E402
 
 AAAGENT = ROOT / "bin" / "aaagent"
@@ -279,6 +280,33 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(code, 124, out)
         self.assertIn("still running in the background", out)
         self.assertTrue(worker.pid_alive(record["pid"]))
+
+    # -- the pid-reuse guard -------------------------------------------------
+
+    def test_matches_accepts_a_dispatch_for_the_task(self):
+        task_id = "001-x"
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", "dispatch", task_id],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(child)
+        self.assertTrue(wait_until(lambda: any(task_id in part
+                                               for part in proc.read_cmdline(child.pid))),
+                        "the child's command line was not readable")
+        self.assertTrue(driver._matches(child.pid, task_id))
+        self.assertFalse(driver._matches(child.pid, "999-other"))
+
+    def test_matches_rejects_a_live_process_without_dispatch(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        self.procs.append(child)
+        self.assertTrue(wait_until(lambda: bool(proc.read_cmdline(child.pid))),
+                        "the child's command line was not readable")
+        self.assertFalse(driver._matches(child.pid, "001-x"))
+
+    def test_matches_falls_back_to_true_when_the_cmdline_is_unreadable(self):
+        with mock.patch.object(driver.proc, "read_cmdline", return_value=[]):
+            self.assertTrue(driver._matches(os.getpid(), "001-x"))
 
     # -- the CLI around it ---------------------------------------------------
 

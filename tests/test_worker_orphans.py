@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
-from aaagent import worker  # noqa: E402
+from aaagent import proc, worker  # noqa: E402
 
 MODEL = "opencode-go/deepseek-v4.1-flash"
 
@@ -40,7 +40,7 @@ def child_running(pid: int) -> bool:
     """Whether our own child `pid` is running, reaping it once it has exited.
 
     A just-exited child stays a zombie (and still answers `kill(pid, 0)`) until it is reaped,
-    so the state is read from /proc as well.
+    so its state is read as well (from /proc on Linux, from ps on macOS).
     """
     try:
         done, _ = os.waitpid(pid, os.WNOHANG)
@@ -50,11 +50,10 @@ def child_running(pid: int) -> bool:
         return False
     if not worker.pid_alive(pid):
         return False
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text().split()[2]
-    except (OSError, IndexError):
+    stat = proc.read_stat(pid)
+    if stat is None:
         return True
-    return state != "Z"
+    return stat[1] != "Z"
 
 
 def kill_daemon(pid: int) -> None:

@@ -17,7 +17,6 @@ tool.
 from __future__ import annotations
 
 import os
-import shlex
 import shutil
 import signal
 import subprocess
@@ -26,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-from . import attach, worker
+from . import attach, proc, worker
 
 COMMAND_CHARS = 100
 
@@ -46,101 +45,27 @@ class KillResult:
     window: str | None = None                              # tmux window that was closed
 
 
-@dataclass
-class _Proc:
-    pid: int
-    ppid: int
-    state: str
-    argv: list[str]
-    environ: dict[str, str]
+_Proc = proc.Proc
 
 
 # -- reading the process table -----------------------------------------------------
 
 def _read_stat(pid: int) -> tuple[int, str] | None:
-    """(ppid, state) of a pid, or None when it is gone. The comm field may hold spaces and
-    parentheses, so the fields start after the LAST `)`."""
-    try:
-        text = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    end = text.rfind(")")
-    if end < 0:
-        return None
-    parts = text[end + 1:].split()
-    if len(parts) < 2:
-        return None
-    try:
-        return int(parts[1]), parts[0]
-    except ValueError:
-        return None
+    """(ppid, state first char) of a pid, or None when it is gone."""
+    return proc.read_stat(pid)
 
 
 def _read_cmdline(pid: int) -> list[str]:
-    try:
-        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-    except OSError:
-        return []
-    return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+    return proc.read_cmdline(pid)
 
 
 def _read_environ(pid: int) -> dict[str, str]:
-    try:
-        raw = Path(f"/proc/{pid}/environ").read_bytes()
-    except OSError:
-        return {}
-    env: dict[str, str] = {}
-    for part in raw.split(b"\0"):
-        if not part:
-            continue
-        key, sep, value = part.partition(b"=")
-        if sep:
-            env[key.decode("utf-8", "replace")] = value.decode("utf-8", "replace")
-    return env
-
-
-def _ps_table() -> list[_Proc]:
-    """The process table from `ps`, for systems without /proc: no environ is available."""
-    try:
-        done = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True,
-                              text=True, timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    procs = []
-    for line in done.stdout.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) < 3:
-            continue
-        try:
-            pid, ppid = int(parts[0]), int(parts[1])
-        except ValueError:
-            continue
-        try:
-            argv = shlex.split(parts[2])
-        except ValueError:
-            argv = [parts[2]]
-        procs.append(_Proc(pid, ppid, "", argv, {}))
-    return procs
+    return proc.read_environ(pid)
 
 
 def _process_table() -> tuple[list[_Proc], bool]:
     """The live processes, and whether their environ could be read."""
-    if not Path("/proc/self/stat").exists():
-        return _ps_table(), False
-    procs: list[_Proc] = []
-    try:
-        entries = os.listdir("/proc")
-    except OSError:
-        return [], True
-    for name in entries:
-        if not name.isdigit():
-            continue
-        pid = int(name)
-        stat = _read_stat(pid)
-        if stat is None or stat[1] == "Z":
-            continue        # gone, or a zombie: not a process we can stop
-        procs.append(_Proc(pid, stat[0], stat[1], _read_cmdline(pid), _read_environ(pid)))
-    return procs, True
+    return proc.process_table()
 
 
 # -- naming a process --------------------------------------------------------------

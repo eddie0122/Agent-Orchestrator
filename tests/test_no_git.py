@@ -318,8 +318,8 @@ class FindProjectTest(NoGitCase):
     def test_a_subfolder_finds_the_no_git_project(self):
         sub = self.project / "sub" / "dir"
         sub.mkdir(parents=True)
-        self.assertEqual(gitutil.find_project(sub), self.project)
-        self.assertEqual(gitutil.find_project(self.project), self.project)
+        self.assertEqual(gitutil.find_project(sub), self.project.resolve())
+        self.assertEqual(gitutil.find_project(self.project), self.project.resolve())
         self.assertIsNone(gitutil.find_root(self.project), "there is no real repository")
 
     def test_a_plain_folder_has_no_project(self):

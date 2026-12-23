@@ -265,9 +265,10 @@ class OpenCodeChatTest(unittest.TestCase):
         self.assertEqual(code, 0)
         argv = call.call_args.args[0]
         self.assertEqual(argv[0], "env")
-        self.assertIn(f"PWD={self.project}", argv)
+        resolved = str(self.project.resolve())
+        self.assertIn(f"PWD={resolved}", argv)
         self.assertIn("--standalone", argv)
-        self.assertEqual(argv[-1], str(self.project))
+        self.assertEqual(argv[-1], resolved)
         self.assertTrue((self.project / ".aaagent" / "opencode-chat" / "opencode.json").is_file())
 
     # -- sessions.json -------------------------------------------------------

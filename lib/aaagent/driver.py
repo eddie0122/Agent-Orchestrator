@@ -18,7 +18,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import tasks, worker
+from . import proc, tasks, worker
 from .config import ROOT
 
 
@@ -51,14 +51,10 @@ def _record(task: tasks.Task) -> dict | None:
 
 
 def _matches(pid: int, task_id: str) -> bool:
-    """Guard against pid reuse: /proc must still show this task's dispatch."""
-    path = Path(f"/proc/{pid}/cmdline")
-    if not path.exists():
-        return True             # no /proc here: no better check is available
-    try:
-        args = [part.decode("utf-8", "replace") for part in path.read_bytes().split(b"\0") if part]
-    except OSError:
-        return False
+    """Guard against pid reuse: the live process must still show this task's dispatch."""
+    args = proc.read_cmdline(pid)
+    if not args:
+        return True             # cmdline unreadable here: no better check is available
     line = " ".join(args)
     return "dispatch" in line and task_id in line
 

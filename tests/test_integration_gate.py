@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 sys.path.insert(0, str(ROOT / "tests"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
-from aaagent import branching  # noqa: E402
+from aaagent import branching, proc  # noqa: E402
 from aaagent.config import Config, project_config_path, set_toml_value  # noqa: E402
 from aaagent.tasks import FlowError  # noqa: E402
 from test_branching import FlowCase  # noqa: E402
@@ -116,11 +116,8 @@ class IntegrationGateTest(FlowCase):
                 os.kill(pid, 0)
             except ProcessLookupError:
                 return True
-            try:
-                fields = Path(f"/proc/{pid}/stat").read_text().split()
-            except OSError:
-                return True
-            return len(fields) > 2 and fields[2] == "Z"
+            stat = proc.read_stat(pid)
+            return stat is None or stat[1] == "Z"
 
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and not dead():

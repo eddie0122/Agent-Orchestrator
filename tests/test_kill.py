@@ -1,8 +1,9 @@
 """`aaagent kill`: find and kill a project's aaagent processes.
 
 Every test uses a fresh temporary folder as the project and gives its children their env
-through `Popen(..., env=...)` (/proc/<pid>/environ is the env at exec time). Never point
-these tests at a real project: the test process itself runs inside one.
+through `Popen(..., env=...)` (the process environment at exec time is read from `/proc` on
+Linux and from KERN_PROCARGS2 on macOS). Never point these tests at a real project: the
+test process itself runs inside one.
 """
 
 import os
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
-from aaagent import killer  # noqa: E402
+from aaagent import killer, proc  # noqa: E402
 
 AAAGENT = ROOT / "bin" / "aaagent"
 SLEEP = "import time; time.sleep(60)"
@@ -36,21 +37,19 @@ def wait_until(predicate, timeout=5.0) -> bool:
     return False
 
 
-def environ_of(pid: int) -> bytes:
-    try:
-        return Path(f"/proc/{pid}/environ").read_bytes()
-    except OSError:
-        return b""
+def environ_of(pid: int) -> dict[str, str]:
+    return proc.read_environ(pid)
 
 
-def cmdline_of(pid: int) -> bytes:
-    try:
-        return Path(f"/proc/{pid}/cmdline").read_bytes()
-    except OSError:
-        return b""
+def cmdline_of(pid: int) -> list[str]:
+    return proc.read_cmdline(pid)
 
 
-@unittest.skipUnless(Path("/proc/self/environ").exists(), "process discovery needs /proc")
+CAN_READ_PROCESS = (proc.read_stat(os.getpid()) is not None
+                    and bool(proc.read_environ(os.getpid())))
+
+
+@unittest.skipUnless(CAN_READ_PROCESS, "process discovery needs /proc or KERN_PROCARGS2")
 class KillTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -101,9 +100,8 @@ class KillTest(unittest.TestCase):
         return proc
 
     def ready(self, proc: subprocess.Popen, env: dict) -> None:
-        """Wait until the child has exec'd with our env, so /proc shows the right environ."""
-        needle = f"{MARKER}={env[MARKER]}".encode()
-        self.assertTrue(wait_until(lambda: needle in environ_of(proc.pid)),
+        """Wait until the child has exec'd with our env, so its environ is readable."""
+        self.assertTrue(wait_until(lambda: environ_of(proc.pid).get(MARKER) == env[MARKER]),
                         "the child did not start with the test env")
 
     def assert_alive(self, proc: subprocess.Popen) -> None:
@@ -121,7 +119,7 @@ class KillTest(unittest.TestCase):
                         f"the child pid file {pid_file} was not written")
         pid = int(pid_file.read_text().strip())
         self.extra_pids.append(pid)
-        self.assertTrue(wait_until(lambda: f"{MARKER}={self.marker}".encode() in environ_of(pid)),
+        self.assertTrue(wait_until(lambda: environ_of(pid).get(MARKER) == self.marker),
                         "the child did not start with the test env")
         return pid
 
@@ -166,7 +164,7 @@ class KillTest(unittest.TestCase):
                                    and job_pid_file.read_text().strip()))
         job_pid = int(job_pid_file.read_text().strip())
         self.extra_pids.append(job_pid)
-        self.assertTrue(wait_until(lambda: b"time.sleep" in cmdline_of(job_pid)),
+        self.assertTrue(wait_until(lambda: any("time.sleep" in part for part in cmdline_of(job_pid))),
                         "the grandchild did not start")
 
         result = killer.kill_project(self.project, grace=2.0)
@@ -175,8 +173,12 @@ class KillTest(unittest.TestCase):
         self.assertEqual(roles.get(daemon.pid), "worker1")
         self.assertEqual(roles.get(job_pid), "worker1 job")
         self.assert_dead(daemon)
-        self.assertTrue(wait_until(lambda: not Path(f"/proc/{job_pid}").exists())
-                        or cmdline_of(job_pid) == b"")
+
+        def job_gone() -> bool:
+            stat = proc.read_stat(job_pid)
+            return stat is None or stat[1] == "Z" or not cmdline_of(job_pid)
+
+        self.assertTrue(wait_until(job_gone))
 
     def test_escalates_to_sigkill(self):
         stubborn = self.spawn(IGNORE_SIGTERM)
@@ -228,7 +230,8 @@ class KillTest(unittest.TestCase):
         self.assert_alive(parent)
         self.assertIn(parent.pid, self.pids(result.spared))
         self.assertNotIn(child_pid, self.pids(result.killed))
-        self.assertIn(b"time.sleep", cmdline_of(child_pid), "a spared parent's child is not ours")
+        self.assertIn("time.sleep", " ".join(cmdline_of(child_pid)),
+                      "a spared parent's child is not ours")
 
     def test_tmux_is_never_a_target_and_is_not_walked(self):
         sleep_bin = "/bin/sleep" if Path("/bin/sleep").exists() else shutil.which("sleep")
@@ -237,7 +240,10 @@ class KillTest(unittest.TestCase):
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL)
         self.procs.append(client)
-        self.ready(client, self.env())
+        # macOS does not expose the environment of platform binaries like /bin/sleep
+        # through KERN_PROCARGS2, so wait for its command line instead.
+        self.assertTrue(wait_until(lambda: "tmux" in " ".join(cmdline_of(client.pid))),
+                        "the tmux client did not start")
 
         child_pid_file = Path(self.tmp.name) / "tmux_child.pid"
         server_code = (
@@ -265,7 +271,7 @@ class KillTest(unittest.TestCase):
         self.assertNotIn(child_pid, found_pids, "nothing below tmux may be walked")
         self.assertNotIn(client.pid, self.pids(spared))
         self.assertNotIn(server.pid, self.pids(spared))
-        self.assertIn(b"time.sleep", cmdline_of(child_pid))
+        self.assertIn("time.sleep", " ".join(cmdline_of(child_pid)))
 
     def test_the_command_kills_and_prints_the_summary_last(self):
         child = self.spawn(SLEEP)
