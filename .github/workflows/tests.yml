@@ -68,7 +68,7 @@ jobs:
           git config --global init.defaultBranch main
       - name: Python tests
         shell: bash
-        run: PYTHONPATH=tests python -m unittest -v test_compat test_windows_runtime test_windows_install test_windows_smoke
+        run: PYTHONPATH=tests python -m unittest -v test_compat test_windows_runtime test_windows_install test_windows_smoke test_installer
       - name: Node CLI tests
         shell: bash
         run: node --test vscode/test/cli.test.js
