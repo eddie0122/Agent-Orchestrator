@@ -97,3 +97,16 @@ jobs:
           } finally {
             Pop-Location
           }
+      - name: Run install.ps1 on Windows PowerShell 5.1
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Assistants none -SkipLogin -NoVscode
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed with exit code $LASTEXITCODE" }
+          $launcher = Join-Path $env:USERPROFILE '.local\bin\aaagent.cmd'
+          $config = Join-Path $env:USERPROFILE '.config\aaagent\config.toml'
+          if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw "missing $launcher" }
+          if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { throw "missing $config" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Assistants none -SkipLogin -NoVscode
+          if ($LASTEXITCODE -ne 0) { throw "second install.ps1 run failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw "missing $launcher after re-run" }
+          if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { throw "missing $config after re-run" }

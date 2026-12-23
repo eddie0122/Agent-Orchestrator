@@ -84,16 +84,17 @@ class WindowsScriptsStaticTest(unittest.TestCase):
 
     def test_install_ps1_claude_install_runs_in_a_child_and_prepends_path_first(self):
         text = script("install.ps1")
-        # The official installer runs in its own powershell.exe, so `exit` cannot end ours.
-        self.assertIn(
-            "Invoke-Native { & powershell -NoProfile -ExecutionPolicy Bypass -Command "
-            "'irm https://claude.ai/install.ps1 | iex' }",
-            text,
-        )
+        # The official installers run in their own powershell.exe, so `exit` cannot end ours.
+        for url in ("https://claude.ai/install.ps1", "https://antigravity.google/cli/install.ps1"):
+            self.assertIn(
+                "Invoke-Native { & powershell -NoProfile -ExecutionPolicy Bypass -Command "
+                f"'irm {url} | iex' }}",
+                text,
+            )
         self.assertNotIn("Invoke-RestMethod", text)
-        claude_step = text.index('Step "Claude Code CLI (orchestrator)"')
-        prepend = text.index("Prepend-ProcessPath $BinDir", claude_step)
-        first_lookup = text.index("Get-Command claude", claude_step)
+        choose = text.index('Step "choose coding assistants"')
+        prepend = text.index("Prepend-ProcessPath $BinDir", choose)
+        first_lookup = text.index("Get-Command claude", prepend)
         self.assertLess(prepend, first_lookup, "prepend .local\\bin before looking for claude")
 
     def test_install_ps1_opencode_hint_and_doctor_visibility(self):
@@ -116,7 +117,16 @@ class WindowsScriptsStaticTest(unittest.TestCase):
 
     def test_install_ps1_covers_the_steps(self):
         text = script("install.ps1")
-        self.assertIn("param([switch]$NoVscode)", text)
+        self.assertIn(
+            "param(\n  [switch]$NoVscode,\n  [string[]]$Assistants = @(),\n  [switch]$SkipLogin\n)",
+            text,
+        )
+        header = text.split("param(")[0]
+        for flag in ("-NoVscode", "-Assistants", "-SkipLogin"):
+            self.assertIn(flag, header, f"header documents {flag}")
+        total = re.search(r'Bold "\$\(\$script:StepNo\)/(\d+) \$Text"', text)
+        self.assertIsNotNone(total, "Step prints the total number of steps")
+        self.assertEqual(len(re.findall(r'(?m)^Step "', text)), int(total.group(1)))
         self.assertRegex(text, r"(?i)sys\.version_info\s*>=\s*\(3,\s*11\)")
         self.assertIn("python3", text)
         self.assertIn("'py'", text)
@@ -129,6 +139,62 @@ class WindowsScriptsStaticTest(unittest.TestCase):
         self.assertIn("aaagent.cmd", text)
         self.assertRegex(text, r"(?i)doctor")
         self.assertRegex(text, r"(?i)open a new terminal")
+
+    def test_install_ps1_assistant_selection_and_login(self):
+        text = script("install.ps1")
+        # The Python helper does the checkbox selection and writes the first config.
+        self.assertIn("function Invoke-Installer", text)
+        self.assertIn("aaagent.installer", text)
+        self.assertIn("'select'", text)
+        self.assertIn("'init-config'", text)
+        self.assertIn("$PSBoundParameters.ContainsKey('Assistants')", text)
+        self.assertIn("-SkipLogin", text)
+        self.assertRegex(text, r"finally\s*\{\s*\$env:PYTHONPATH\s*=\s*\$OldPythonPath")
+        # Quoting '@opencode/cli' prevents PowerShell from treating @name as splatting.
+        self.assertIn("'@opencode/cli'", text)
+        self.assertIn('Step "choose coding assistants"', text)
+        self.assertIn('Step "install the selected assistants"', text)
+        self.assertIn('Step "log in to the selected assistants"', text)
+        self.assertIn('Step "worker agents for opencode"', text)
+        self.assertIn('Step "configuration"', text)
+        self.assertIn("Read-Host", text)
+        self.assertIn('"loggedIn"\\s*:\\s*true', text)
+        self.assertIn("Invoke-Native { & agy login --status 2>$null | Out-Null }", text)
+        self.assertIn("OpenCode Go", text)
+        for message in (
+            'Ok "nothing to install"',
+            'Ok "claude found"',
+            'Ok "agy found"',
+            'Ok "opencode found"',
+            "'opencode' is not on PATH yet; open a new terminal and run 'opencode auth login'",
+        ):
+            self.assertIn(message, text)
+        for cmd in ("& claude auth login", "& agy login", "& opencode auth login"):
+            self.assertRegex(text, rf"(?m)^\s*Invoke-Native \{{ {re.escape(cmd)} \}}\s*$", cmd)
+
+    def test_install_ps1_invoke_installer_passes_one_array_argument(self):
+        text = script("install.ps1")
+        # Invoke-Installer has a single plain [string[]] parameter: splatting @Array
+        # at a call site would bind only the first element and fail on the rest.
+        self.assertRegex(text, r"function Invoke-Installer\(\s*\[string\[\]\]\$InstallerArgs\s*\)")
+        self.assertNotRegex(text, r"\bInvoke-Installer\s+@")
+        calls = re.findall(r"\bInvoke-Installer\s+([^\r\n|]+)", text)
+        self.assertEqual(len(calls), 2, "select and init-config both call Invoke-Installer")
+        for call in calls:
+            self.assertRegex(call, r"^-InstallerArgs \$\w+\s*$", f"bad call: {call}")
+        # Inside the function, the array is splatted to the native python command.
+        self.assertIn("Invoke-Native { & $Python -X utf8 -m aaagent.installer @InstallerArgs }", text)
+
+    def test_install_ps1_opencode_prepends_npm_dir_after_install(self):
+        lines = script("install.ps1").splitlines()
+        install = next(i for i, line in enumerate(lines) if "install -g '@opencode/cli'" in line)
+        after = lines[install + 1:]
+        prepend = next((i for i, line in enumerate(after) if "Prepend-ProcessPath $NpmDir" in line), None)
+        self.assertIsNotNone(prepend, "prepend %APPDATA%\\npm after npm install")
+        lookup = next((i for i, line in enumerate(after) if "Get-Command opencode" in line), None)
+        self.assertIsNotNone(lookup, "look up opencode again after npm install")
+        self.assertLess(prepend, lookup, "prepend npm dir before looking up opencode")
+        self.assertIn("open a new terminal and run 'opencode auth login'", "\n".join(after))
 
     def test_uninstall_ps1_removes_only_its_own_files(self):
         text = script("uninstall.ps1")
