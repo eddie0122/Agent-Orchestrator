@@ -1,6 +1,9 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const model = require("../src/model");
 
 const task = (over) => ({
@@ -810,4 +813,37 @@ test("taskSummary and statusBar describe running and queued tasks", () => {
   assert.strictEqual(model.taskSummary(waiting), "queued for worker1 (busy with 051)");
   assert.strictEqual(model.taskSummary({ ...waiting, waiting: { worker: "worker1", behind: null } }),
     "queued for worker1");
+});
+
+test("projectRelative handles ordinary paths, prefixes, and symlinked projects", () => {
+  const project = path.join("/x", "proj");
+  assert.strictEqual(model.projectRelative(project, path.join(project, "a", "b.py")),
+    path.join("a", "b.py"));
+  assert.strictEqual(model.projectRelative(project, path.join(project, "..foo")), "..foo");
+  assert.strictEqual(model.projectRelative(project, path.join("/y", "a.py")), null);
+  assert.strictEqual(model.projectRelative(project, path.join("/x", "proj-2", "a")), null);
+  assert.strictEqual(model.projectRelative(project, path.join(project, "..", "proj-2", "a")), null);
+  assert.strictEqual(model.projectRelative(project, path.join(project, "..")), null);
+
+  // A project opened through a symlink (e.g. /var vs /private/var on macOS).
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aaagent-model-"));
+  try {
+    const real = path.join(tmp, "real");
+    fs.mkdirSync(path.join(real, "sub"), { recursive: true });
+    const link = path.join(tmp, "link");
+    fs.symlinkSync(real, link);
+    const expected = path.join("sub", "file.png");
+    assert.strictEqual(model.projectRelative(link, path.join(link, "sub", "file.png")), expected);
+    assert.strictEqual(model.projectRelative(link, path.join(real, "sub", "file.png")), expected);
+    // An image symlinked into the project itself stays inside.
+    const outside = path.join(tmp, "outside.png");
+    fs.writeFileSync(outside, "x");
+    const insideLink = path.join(real, "linked.png");
+    fs.symlinkSync(outside, insideLink);
+    assert.strictEqual(model.projectRelative(link, insideLink), "linked.png");
+    // A missing file outside the project gives null, not a relative path.
+    assert.strictEqual(model.projectRelative(link, path.join(tmp, "missing.png")), null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

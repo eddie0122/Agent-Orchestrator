@@ -211,6 +211,10 @@ test("activate() against a real project", async (t) => {
   // Only the chat asks the hook to copy the user's images; worker terminals are plain.
   assert.strictEqual(chat.creationOptions.env.AAAGENT_VSCODE, "1");
   assert.strictEqual(ds.creationOptions.env.AAAGENT_VSCODE, undefined);
+  // Both carry the extension host's PATH so `aaagent` runs with inheritEnv off on macOS.
+  assert.strictEqual(chat.creationOptions.env.PATH, process.env.PATH);
+  assert.strictEqual(ds.creationOptions.env.PATH, process.env.PATH);
+  assert.strictEqual(glm.creationOptions.env.PATH, process.env.PATH);
 
   // Open Chat again reuses terminals
   await rec.commands.get("aaagent.openChat")();

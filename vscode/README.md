@@ -40,4 +40,4 @@ stop`) stops every worker, busy ones included; **Kill aaagent…** (`aaagent kil
 everything, including background dispatches. An approved task still waits for the
 planner's go in the next chat before it is committed.
 
-Requires the `aaagent` command, which `install.sh` in the aaagent folder sets up.
+Requires the `aaagent` command, which `install.sh` in the aaagent folder sets up. Terminals get the extension's own PATH, so they work with `terminal.integrated.inheritEnv` off; Python 3.11+ must be on your login shell's PATH.

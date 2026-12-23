@@ -731,8 +731,8 @@ function activate(context) {
     const p = project();
     const editor = vscode.window.activeTextEditor;
     if (!p || !editor) return;
-    const rel = path.relative(p, editor.document.uri.fsPath);
-    if (rel.startsWith("..")) {
+    const rel = model.projectRelative(p, editor.document.uri.fsPath);
+    if (rel === null) {
       vscode.window.showWarningMessage("aaagent: this file is outside the project.");
       return;
     }
@@ -760,8 +760,8 @@ function activate(context) {
     const refs = [];
     for (const u of list) {
       if (!u || u.scheme !== "file") continue;
-      const rel = path.relative(p, u.fsPath);
-      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      const rel = model.projectRelative(p, u.fsPath);
+      if (rel === null) {
         vscode.window.showWarningMessage("aaagent: this file is outside the project.");
         continue;
       }

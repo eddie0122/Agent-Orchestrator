@@ -254,5 +254,24 @@ class FindClaudeMacosTest(unittest.TestCase):
                 self.assertIsNone(backends.find_claude(self.cfg(str(missing))))
 
 
+class AaagentLauncherPythonVersionTest(unittest.TestCase):
+    def test_old_python_gives_one_clear_message_and_no_traceback(self):
+        launcher = ROOT / "bin" / "aaagent"
+        script = (
+            "import runpy, sys\n"
+            "sys.version_info = (3, 9, 6)\n"
+            f"runpy.run_path({str(launcher)!r}, run_name='__main__')\n"
+        )
+        result = subprocess.run([sys.executable, "-c", script],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("3.11", result.stderr)
+        self.assertIn("3.9.6", result.stderr)
+        self.assertIn(sys.executable, result.stderr)
+        self.assertIn("PATH", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+
 if __name__ == "__main__":
     unittest.main()

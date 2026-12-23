@@ -35,7 +35,11 @@ class Terminals {
   }
 
   env(project) {
-    return { AAAGENT_PROJECT: project };
+    // With `terminal.integrated.inheritEnv` off, VSCode gives terminals a bare macOS GUI
+    // PATH; passing the extension host's PATH keeps `aaagent` (and Python 3.11+) runnable.
+    const env = { AAAGENT_PROJECT: project };
+    if (process.env.PATH) env.PATH = process.env.PATH;
+    return env;
   }
 
   /**
@@ -44,7 +48,7 @@ class Terminals {
    * Workers do not get it; only the chat can ask for a file.
    */
   chatEnv(project) {
-    return { AAAGENT_PROJECT: project, AAAGENT_VSCODE: "1" };
+    return { ...this.env(project), AAAGENT_VSCODE: "1" };
   }
 
   /**

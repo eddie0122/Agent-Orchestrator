@@ -4,6 +4,12 @@
 import os
 import sys
 
+if sys.version_info < (3, 11):
+    version = ".".join(str(v) for v in sys.version_info[:3])
+    print(f"aaagent requires Python 3.11+ (found {version} at {sys.executable}); "
+          "put Python 3.11+ first in PATH.", file=sys.stderr)
+    sys.exit(1)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 

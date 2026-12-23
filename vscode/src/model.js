@@ -2,6 +2,9 @@
 // Pure logic: turns `aaagent status --json` into what the UI shows. No `vscode` import,
 // so it can be unit-tested with plain node.
 
+const fs = require("fs");
+const path = require("path");
+
 const FINAL = new Set(["committed", "abandoned"]);
 
 const PHASE_VERB = { implement: "implementing", fix: "fixing", review: "reviewing", commit: "committing" };
@@ -793,6 +796,23 @@ function localUriPath(p) {
   return text;
 }
 
+/** Path of `file` relative to `project`, or null when outside (resolving symlinks as a fallback). */
+function projectRelative(project, file) {
+  const inside = (rel) => !!rel && !path.isAbsolute(rel) &&
+    rel !== ".." && !rel.startsWith(".." + path.sep);
+  const rel = path.relative(project, file);
+  if (inside(rel)) return rel;
+  try {
+    // Resolve only the file's directory: an image symlinked into the project stays inside.
+    const realProject = fs.realpathSync(project);
+    const realFile = path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
+    const realRel = path.relative(realProject, realFile);
+    return inside(realRel) ? realRel : null;
+  } catch (err) {
+    return null;
+  }
+}
+
 module.exports = {
   visibleTasks, taskSummary, taskIcon, taskItem, fileItem, workerItem, statusBar, transitions,
   isBusy, bracketedPaste, mention, short, isFinal, modelTargets, modelChoices,
@@ -802,5 +822,5 @@ module.exports = {
   sandboxItem, sandboxChoices,
   BRANCH_MODES, gitItem, branchModeChoices,
   IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_FILE_BYTES, sniffImage, attachmentName, fileAttachmentName,
-  isImagePath, localUriPath, duration, QUIET_WARN_SECONDS,
+  isImagePath, localUriPath, projectRelative, duration, QUIET_WARN_SECONDS,
 };
