@@ -11,6 +11,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+from . import compat
+
 ROOT = Path(__file__).resolve().parents[2]  # install root (repo folder)
 DEFAULT_CONFIG = ROOT / "config.default.toml"
 USER_CONFIG = Path(os.environ.get("AAAGENT_USER_CONFIG", Path.home() / ".config" / "aaagent" / "config.toml"))
@@ -273,7 +275,7 @@ class Config:
     @property
     def opencode_bin(self) -> str:
         value = os.environ.get("AAAGENT_OPENCODE_BIN") or self.data["workers"].get("opencode_bin") or "opencode"
-        if "/" in value or not is_macos() or shutil.which(value):
+        if "/" in value or "\\" in value or not is_macos() or shutil.which(value):
             return value
         for cand in macos_opencode_candidates(value):
             if cand.is_file():
@@ -504,7 +506,7 @@ def set_toml_value(path: Path, section: str, key: str, value: str | int) -> None
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(new_text)
-    tmp.replace(path)
+    compat.replace(tmp, path)
 
 
 def _parse_ok(text: str) -> dict | None:
@@ -561,7 +563,7 @@ def remove_toml_section(path: Path, section: str) -> None:
         raise ValueError(f"could not remove [{section}] from {path}; edit it by hand")
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(new_text)
-    tmp.replace(path)
+    compat.replace(tmp, path)
 
 
 def rename_toml_section(path: Path, old: str, new: str) -> None:
@@ -598,7 +600,7 @@ def rename_toml_section(path: Path, old: str, new: str) -> None:
         raise ValueError(f"could not rename [{old}] to [{new}] in {path}; edit it by hand")
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(new_text)
-    tmp.replace(path)
+    compat.replace(tmp, path)
 
 
 # -- one-time migration from model-named workers --------------------------------

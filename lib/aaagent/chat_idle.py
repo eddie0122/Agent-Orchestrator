@@ -23,6 +23,7 @@ import time
 import traceback
 from pathlib import Path
 
+from . import compat, proc
 from .config import ROOT, Config
 
 # One export takes about 0.6 s; polling it every couple of seconds is enough and cheap.
@@ -69,6 +70,24 @@ def chat_running(session_id: str, opencode_bin: str, run=subprocess.run) -> bool
     argv[0] is the opencode binary and that is not an `export` counts. `ps` failures and
     timeouts are unknown (`None`): keep waiting rather than restart a chat that may be there.
     """
+    if compat.is_windows():
+        try:
+            procs, _ = proc.process_table()
+        except Exception:  # noqa: BLE001 - no process table means unknown, keep waiting
+            return None
+        if not procs:
+            return None
+        me = os.getpid()
+        for entry in procs:
+            argv = entry.argv
+            command = " ".join(argv).lower()
+            if (entry.pid == me or not argv or "export" in argv
+                    or "chat_idle" in command or "opencode" not in command):
+                continue
+            for index, token in enumerate(argv[:-1]):
+                if token in ("-s", "--session") and argv[index + 1] == session_id:
+                    return True
+        return False
     try:
         done = run(["ps", "-eo", "args="], capture_output=True, text=True, timeout=10,
                    stdin=subprocess.DEVNULL)
@@ -102,7 +121,8 @@ def wait_until_idle(project: Path, session_id: str, since_ms: int, opencode_bin:
     """
     env = dict(os.environ)
     env["PWD"] = str(project)
-    command = [opencode_bin, "session", "export", str(session_id), "--standalone"]
+    command = compat.resolve_argv(
+        [opencode_bin, "session", "export", str(session_id), "--standalone"])
     deadline = time.monotonic() + limit
     gone = 0
     while True:
@@ -197,7 +217,7 @@ def start_watcher(project: Path) -> bool:
         subprocess.Popen(
             [sys.executable, "-m", "aaagent.chat_idle", str(project), str(session_id),
              str(int(time.time() * 1000))],
-            start_new_session=True, stdin=subprocess.DEVNULL,
+            **compat.detached_kwargs(), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             cwd=project, env=env)
     except Exception:  # noqa: BLE001 - a watcher problem must never break `aaagent pr`

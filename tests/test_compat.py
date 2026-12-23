@@ -341,6 +341,9 @@ class WindowsKillTreeTest(unittest.TestCase):
         with mock.patch.object(compat, "is_windows", return_value=False), \
                 mock.patch.object(compat.os, "killpg", side_effect=ProcessLookupError):
             compat.kill_tree(55)
+        with mock.patch.object(compat, "is_windows", return_value=False), \
+                mock.patch.object(compat.os, "killpg", side_effect=PermissionError):
+            compat.kill_tree(55)
 
 
 class ReplaceTest(unittest.TestCase):

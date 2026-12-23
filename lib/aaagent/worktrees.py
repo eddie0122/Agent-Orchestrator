@@ -23,7 +23,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import gitutil, tasks
+from . import compat, gitutil, tasks
 
 DEFAULT_DIR = ".aaagent/worktrees"
 SETUP_TIMEOUT = 900  # seconds
@@ -124,7 +124,14 @@ def create(project: Path, cfg, task, base: str) -> Path:
         if not source.exists() or target.exists() or target.is_symlink():
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.symlink_to(source, target_is_directory=source.is_dir())
+        try:
+            target.symlink_to(source, target_is_directory=source.is_dir())
+        except OSError as exc:
+            if not compat.is_windows():
+                raise
+            # No junction fallback: removing a worktree could delete the linked folder's contents.
+            print(f"warning: could not link {entry} into {path} ({exc}); "
+                  "symlinks on Windows need Developer Mode", flush=True)
 
     if st["setup"]:
         _run_setup(path, st["setup"])

@@ -56,8 +56,11 @@ def drain_stdin() -> None:
 
 
 def restart_detached(project: Path) -> None:
+    # Literal Win32 flags; this hook does not import aaagent.
+    kwargs = ({"creationflags": 0x00000200 | 0x08000000}
+              if sys.platform == "win32" else {"start_new_session": True})
     subprocess.Popen([sys.executable, str(HOOKS / "chat_restart.py"), str(project)],
-                     start_new_session=True, stdin=subprocess.DEVNULL,
+                     **kwargs, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

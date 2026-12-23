@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import gitutil
+from . import compat, gitutil
 
 # Where opencode keeps the data it must be able to write while it runs.
 OPENCODE_DATA = ("~/.local/share/opencode", "~/.local/state/opencode", "~/.cache/opencode")
@@ -34,7 +34,10 @@ def is_macos() -> bool:
 
 
 def bwrap_install_hint() -> str:
-    """How to get bubblewrap on this platform (or what to do instead on macOS)."""
+    """How to get bubblewrap on this platform (or what to do instead on macOS/Windows)."""
+    if compat.is_windows():
+        return ("bubblewrap is Linux-only; no OS sandbox is available on native Windows "
+                "for opencode or Claude jobs, so run `aaagent sandbox off` or use WSL2")
     if is_macos():
         return ("bubblewrap is Linux-only; on macOS use Claude workers "
                 "(Claude Code's own sandbox) or turn the sandbox off: aaagent sandbox off")
@@ -42,7 +45,10 @@ def bwrap_install_hint() -> str:
 
 
 def socat_install_hint() -> str:
-    """How to get socat on this platform (not needed on macOS)."""
+    """How to get socat on this platform (not needed on macOS or Windows)."""
+    if compat.is_windows():
+        return ("not needed on Windows: no OS sandbox is available on native Windows "
+                "for opencode or Claude jobs; run `aaagent sandbox off` or use WSL2")
     if is_macos():
         return "not needed on macOS: Claude Code uses its own sandbox"
     return "sudo apt-get install socat"
@@ -50,6 +56,8 @@ def socat_install_hint() -> str:
 
 def tmux_install_hint() -> str:
     """How to get tmux on this platform."""
+    if compat.is_windows():
+        return "tmux is not available on Windows: use VSCode, or `aaagent ui` in a second terminal"
     if is_macos():
         return "brew install tmux"
     return "sudo apt-get install tmux"
@@ -184,6 +192,10 @@ def bwrap_argv(cmd: list[str], *, project: Path, workdir: Path, task_id: str,
     re-bound read-only (or as `/dev/null`) after them, because later mounts win. The
     network is left shared: opencode must reach its model API.
     """
+    if compat.is_windows():
+        raise FileNotFoundError(
+            "[workers] sandbox = on, but bwrap is not available on Windows "
+            f"({bwrap_install_hint()})")
     bwrap = shutil.which("bwrap")
     if bwrap is None:
         raise FileNotFoundError(

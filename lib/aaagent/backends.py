@@ -17,7 +17,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import sandbox
+from . import compat, sandbox
 from .config import ANTIGRAVITY_PREFIX, ROOT, Config, infer_backend, is_macos
 
 HOOKS = ROOT / "claude" / "hooks"
@@ -53,7 +53,9 @@ def find_claude(cfg: Config) -> str | None:
     if on_path:
         return on_path
     home = Path.home()
-    for cand in (home / ".local" / "bin" / "claude", home / ".claude" / "local" / "claude"):
+    suffix = ".exe" if compat.is_windows() else ""
+    for cand in (home / ".local" / "bin" / f"claude{suffix}",
+                 home / ".claude" / "local" / f"claude{suffix}"):
         if cand.is_file():
             return str(cand)
     if is_macos():
@@ -63,7 +65,7 @@ def find_claude(cfg: Config) -> str | None:
     bundled = []
     for ext_root in (".vscode-server", ".vscode", ".cursor-server"):
         bundled += glob.glob(str(home / ext_root / "extensions" / "anthropic.claude-code-*" /
-                                 "resources" / "native-binary" / "claude"))
+                                 "resources" / "native-binary" / f"claude{suffix}"))
 
     def version_key(p: str):
         m = re.search(r"claude-code-(\d+)\.(\d+)\.(\d+)", p)
@@ -99,7 +101,7 @@ def find_agy(cfg: Config) -> str | None:
     if on_path:
         return on_path
     home = Path.home()
-    local = home / ".local" / "bin" / "agy"
+    local = home / ".local" / "bin" / ("agy.exe" if compat.is_windows() else "agy")
     if local.is_file():
         return str(local)
     if is_macos():
@@ -127,7 +129,11 @@ def agent_prompt(agent: str) -> str:
 # -- settings ------------------------------------------------------------------
 
 def _hook(name: str) -> str:
-    return f"{shlex.quote(sys.executable)} {shlex.quote(str(HOOKS / name))}"
+    python, path = str(sys.executable), str(HOOKS / name)
+    if compat.is_windows():
+        # Claude Code runs hooks through Git Bash, which wants POSIX paths and quoting.
+        python, path = python.replace("\\", "/"), path.replace("\\", "/")
+    return f"{shlex.quote(python)} {shlex.quote(path)}"
 
 
 def claude_settings(phase: str) -> dict:
@@ -435,8 +441,8 @@ def _describe_opencode(event: dict, project: Path) -> str | None:
         state = part.get("state") or {}
         inp = state.get("input") or {}
         target = inp.get("command") or inp.get("path") or inp.get("filePath") or inp.get("pattern") or inp
-        if isinstance(target, str) and target.startswith(str(project) + "/"):
-            target = target[len(str(project)) + 1:]
+        if isinstance(target, str):
+            target = compat.under(target, str(project)) or target
         line = f"  {part.get('tool', '?'):>6}  {_short(target)}"
         if state.get("status") == "error":
             return paint(RED, line + f"  ✗ {_short(state.get('error', ''), 60)}")
@@ -460,8 +466,8 @@ def _describe_claude(event: dict, project: Path) -> str | None:
                 inp = block.get("input") or {}
                 target = (inp.get("command") or inp.get("file_path") or inp.get("path")
                           or inp.get("pattern") or inp)
-                if isinstance(target, str) and target.startswith(str(project) + "/"):
-                    target = target[len(str(project)) + 1:]
+                if isinstance(target, str):
+                    target = compat.under(target, str(project)) or target
                 lines.append(f"  {block.get('name', '?'):>6}  {_short(target)}")
             elif block.get("type") == "text" and (block.get("text") or "").strip():
                 lines.append(paint(DIM, "  » " + _short(block["text"], 300)))
@@ -481,8 +487,8 @@ def _describe_antigravity(event: dict, project: Path) -> str | None:
             info = step.get("tool_info") or {}
             params = info.get("parameters") or {}
             target = params.get("Path") or params.get("CommandLine") or params
-            if isinstance(target, str) and target.startswith(str(project) + "/"):
-                target = target[len(str(project)) + 1:]
+            if isinstance(target, str):
+                target = compat.under(target, str(project)) or target
             line = f"  {step.get('tool_name', '?'):>6}  {_short(target)}"
             err = info.get("error")
             if err:

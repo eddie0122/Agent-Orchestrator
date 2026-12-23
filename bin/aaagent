@@ -2,7 +2,29 @@
 """aaagent launcher. Symlinked into ~/.local/bin by install.sh."""
 
 import os
+import subprocess
 import sys
+
+
+def ensure_utf8(script=None, *, win32=None, utf8_mode=None):
+    """On Windows, ensure UTF-8 mode so files and pipes do not use the ANSI code page.
+
+    When not in UTF-8 mode, rerun this launcher with `-X utf8`; otherwise just set
+    `PYTHONUTF8` so child processes inherit it. POSIX does nothing.
+    """
+    if win32 is None:
+        win32 = sys.platform == "win32"
+    if utf8_mode is None:
+        utf8_mode = sys.flags.utf8_mode
+    if not win32:
+        return
+    os.environ["PYTHONUTF8"] = "1"
+    if not utf8_mode:
+        sys.exit(subprocess.call(
+            [sys.executable, "-X", "utf8", script or __file__, *sys.argv[1:]]))
+
+
+ensure_utf8()
 
 if sys.version_info < (3, 11):
     version = ".".join(str(v) for v in sys.version_info[:3])

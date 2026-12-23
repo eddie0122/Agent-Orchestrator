@@ -7,7 +7,11 @@ touching the terminal, so both can be tested without one.
 
 from __future__ import annotations
 
-import curses
+try:
+    import curses
+except ImportError:   # Windows without windows-curses
+    curses = None
+
 import dataclasses
 import locale
 import os
@@ -54,8 +58,22 @@ HELP = [
     ("Ctrl-b o", "tmux: move between the chat and this dashboard (or click)"),
 ]
 
-KEY_ENTER = (curses.KEY_ENTER, 10, 13)
-KEY_BACK = (27, curses.KEY_LEFT, curses.KEY_BACKSPACE, 127, ord("q"), ord("h"))
+# curses key values (windows-curses uses the same ones; numeric fallbacks when it is absent).
+KEY_ENTER = (getattr(curses, "KEY_ENTER", 343), 10, 13)
+KEY_BACK = (27, getattr(curses, "KEY_LEFT", 260), getattr(curses, "KEY_BACKSPACE", 263),
+            127, ord("q"), ord("h"))
+KEY_BACKSPACE = getattr(curses, "KEY_BACKSPACE", 263)
+KEY_UP = getattr(curses, "KEY_UP", 259)
+KEY_DOWN = getattr(curses, "KEY_DOWN", 258)
+KEY_LEFT = getattr(curses, "KEY_LEFT", 260)
+KEY_RIGHT = getattr(curses, "KEY_RIGHT", 261)
+KEY_HOME = getattr(curses, "KEY_HOME", 262)
+KEY_END = getattr(curses, "KEY_END", 360)
+KEY_PPAGE = getattr(curses, "KEY_PPAGE", 339)
+KEY_NPAGE = getattr(curses, "KEY_NPAGE", 338)
+KEY_DC = getattr(curses, "KEY_DC", 330)
+KEY_RESIZE = getattr(curses, "KEY_RESIZE", 410)
+KEY_MIN = getattr(curses, "KEY_MIN", 257)
 TYPE_NEW = "\x00type"    # picker value of "type a name…"
 # `[git] branch_mode`: label, value, and what the mode does when it is not the current one.
 BRANCH_MODE_CHOICES = [
@@ -158,7 +176,7 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
     what is shown.
     `reviewer_job` says whether a model reviews each round (so the reviewer has output).
     """
-    if key in (-1, curses.KEY_RESIZE):
+    if key in (-1, KEY_RESIZE):
         return None
 
     if ui.confirm:
@@ -179,7 +197,7 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
         if key == 27:
             ui.prompt = None
             ui.message = "cancelled"
-        elif key in (curses.KEY_BACKSPACE, 127, 8):
+        elif key in (KEY_BACKSPACE, 127, 8):
             prompt.text = prompt.text[:-1]
         else:
             char = typed_char(key)
@@ -190,19 +208,19 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
     if ui.picker:
         picker = ui.picker
         last = max(0, len(picker.items) - 1)
-        if key in (curses.KEY_UP, ord("k")):
+        if key in (KEY_UP, ord("k")):
             picker.index = max(0, picker.index - 1)
-        elif key in (curses.KEY_DOWN, ord("j")):
+        elif key in (KEY_DOWN, ord("j")):
             picker.index = min(last, picker.index + 1)
-        elif key == curses.KEY_HOME:
+        elif key == KEY_HOME:
             picker.index = 0
-        elif key == curses.KEY_END:
+        elif key == KEY_END:
             picker.index = last
         elif key in KEY_ENTER:
             value = picker.items[picker.index][1]
             ui.picker = None
             return (*picker.action, value)
-        elif key in (ord("q"), 27, curses.KEY_LEFT, ord("h")):
+        elif key in (ord("q"), 27, KEY_LEFT, ord("h")):
             ui.picker = None
             ui.message = "cancelled"
         return None
@@ -211,17 +229,17 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
         view = ui.view
         if key in KEY_BACK:
             ui.view = None
-        elif key in (curses.KEY_UP, ord("k")):
+        elif key in (KEY_UP, ord("k")):
             view.scroll -= 1
-        elif key in (curses.KEY_DOWN, ord("j")):
+        elif key in (KEY_DOWN, ord("j")):
             view.scroll += 1
-        elif key in (curses.KEY_PPAGE, ord("b")):
+        elif key in (KEY_PPAGE, ord("b")):
             view.scroll -= ui.page
-        elif key in (curses.KEY_NPAGE, ord(" "), ord("f")):
+        elif key in (KEY_NPAGE, ord(" "), ord("f")):
             view.scroll += ui.page
-        elif key in (curses.KEY_HOME, ord("g")):
+        elif key in (KEY_HOME, ord("g")):
             view.scroll = 0
-        elif key in (curses.KEY_END, ord("G")):
+        elif key in (KEY_END, ord("G")):
             view.scroll = 10 ** 9          # clamped when drawn
         view.scroll = max(0, view.scroll)
         return None
@@ -253,19 +271,19 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
         return ("branch_mode",)
     if key == ord("+"):
         return ("add_worker",)
-    if key in (curses.KEY_UP, ord("k")):
+    if key in (KEY_UP, ord("k")):
         _move(ui, rows, -1)
-    elif key in (curses.KEY_DOWN, ord("j")):
+    elif key in (KEY_DOWN, ord("j")):
         _move(ui, rows, 1)
-    elif key in (curses.KEY_HOME, ord("g")):
+    elif key in (KEY_HOME, ord("g")):
         _move(ui, rows, -len(rows))
-    elif key in (curses.KEY_END, ord("G")):
+    elif key in (KEY_END, ord("G")):
         _move(ui, rows, len(rows))
-    elif key in KEY_ENTER or key == curses.KEY_RIGHT:
+    elif key in KEY_ENTER or key == KEY_RIGHT:
         if not row:
             return None
         if row.kind == "task":
-            if row.task in ui.expanded and key != curses.KEY_RIGHT:
+            if row.task in ui.expanded and key != KEY_RIGHT:
                 ui.expanded.discard(row.task)
             else:
                 ui.expanded.add(row.task)
@@ -273,7 +291,7 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
             key_id = f"session:{row.ref['id']}"
             if not row.ref.get("tasks"):
                 ui.message = "no tasks in this session yet"
-            elif key_id in ui.expanded and key != curses.KEY_RIGHT:
+            elif key_id in ui.expanded and key != KEY_RIGHT:
                 ui.expanded.discard(key_id)
             else:
                 ui.expanded.add(key_id)
@@ -296,7 +314,7 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
         elif row.kind == "worker":
             ui.output_worker = row.text
             ui.message = f"showing {row.text} output"
-    elif key == curses.KEY_LEFT:
+    elif key == KEY_LEFT:
         if row and row.kind == "file":
             ui.selected = f"task:{row.task}"
         elif row and row.kind == "task":
@@ -312,7 +330,7 @@ def handle_key(ui: UI, key: int, rows: list[Row], worker_names: tuple[str, ...] 
         at = order.index(ui.output_worker) if ui.output_worker in order else 0
         ui.output_worker = order[(at + 1) % len(order)]
         ui.message = f"showing {ui.output_worker} output" if ui.output_worker else "following the running worker"
-    elif key in (ord("-"), curses.KEY_DC):
+    elif key in (ord("-"), KEY_DC):
         if not row or row.kind != "worker":
             ui.message = "select a worker to remove"
         elif len(worker_names) <= 1:
@@ -1015,6 +1033,11 @@ class Dashboard:
 
 
 def run(project: Path) -> int:
+    if curses is None:
+        print(f"the dashboard needs curses; on Windows run: "
+              f"{sys.executable} -m pip install windows-curses", file=sys.stderr)
+        print("until then use `aaagent status` and `aaagent logs -f <worker>`", file=sys.stderr)
+        return 1
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("aaagent ui needs a terminal. For plain text use `aaagent status`.", file=sys.stderr)
         return 1

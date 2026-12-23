@@ -16,6 +16,7 @@ tool.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-from . import attach, proc, worker
+from . import attach, compat, proc, worker
 
 COMMAND_CHARS = 100
 
@@ -72,11 +73,19 @@ def _process_table() -> tuple[list[_Proc], bool]:
 
 def _ancestors(pid: int, by_pid: dict[int, _Proc]) -> set[int]:
     """`pid` and every ancestor of it, up to init."""
+    if compat.is_windows() and not by_pid:
+        procs, _ = _process_table()
+        by_pid = {p.pid: p for p in procs}
     family: set[int] = set()
     while pid > 1 and pid not in family:
         family.add(pid)
         proc = by_pid.get(pid)
-        parent = proc.ppid if proc else (_read_stat(pid) or (0, ""))[0]
+        if proc:
+            parent = proc.ppid
+        elif compat.is_windows():
+            parent = 0
+        else:
+            parent = (_read_stat(pid) or (0, ""))[0]
         if parent <= 1:
             break
         pid = parent
@@ -91,15 +100,20 @@ def _role(argv: list[str]) -> str:
     """A readable role from a command line."""
     if not argv:
         return "process"
+
+    def base(part: str) -> str:
+        text = part.replace("\\", "/") if compat.is_windows() else part
+        return os.path.basename(text)
+
     for part in argv[:2]:
-        if os.path.basename(part).startswith("claude"):
+        if base(part).startswith(("claude", "agy")):
             return "chat"
     for index, part in enumerate(argv[:-1]):
-        if os.path.basename(part) == "aaagent":
+        if base(part) == "aaagent":
             sub = argv[index + 1]
             if not sub.startswith("-"):
                 return f"aaagent {sub}"
-    return os.path.basename(argv[0]) or "process"
+    return base(argv[0]) or "process"
 
 
 def _inside_project(value: str, root: str) -> bool:
@@ -108,7 +122,8 @@ def _inside_project(value: str, root: str) -> bool:
         real = os.path.realpath(value)
     except OSError:
         return False
-    return real == root or real.startswith(root + "/.aaagent/worktrees/")
+    worktrees = str(Path(root) / ".aaagent" / "worktrees")
+    return compat.under(real, root) == "" or bool(compat.under(real, worktrees))
 
 
 def _is_tmux(argv: list[str]) -> bool:
@@ -164,6 +179,30 @@ def find_targets(project: Path, exclude: Iterable[int] = ()) -> tuple[list[Targe
         if matched and p.pid not in roles:
             roles[p.pid] = _role(p.argv)
 
+    if not has_environ and compat.is_windows():
+        # Windows has no AAAGENT_PROJECT: use the driver records and chat.pid as roots instead.
+        for path in sorted((project / ".aaagent" / "tasks").glob("*/driver.json")):
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(record, dict) or record.get("exit_code") is not None:
+                continue
+            task_id = path.parent.name.lower()
+            for p in procs:
+                command = " ".join(p.argv).lower()
+                if (p.pid not in tmux_pids and p.pid not in roles
+                        and "dispatch" in command and task_id in command):
+                    roles[p.pid] = _role(p.argv)
+        try:
+            chat_pid = int((project / ".aaagent" / "chat.pid").read_text().strip())
+        except (OSError, ValueError):
+            chat_pid = 0
+        if chat_pid > 1 and chat_pid not in roles and chat_pid not in tmux_pids:
+            p = by_pid.get(chat_pid)
+            if p and "aaagent" in " ".join(p.argv).lower() and worker.pid_alive(chat_pid):
+                roles[chat_pid] = _role(p.argv)
+
     def descendants(start: int) -> set[int]:
         """Below `start`, stopping at a spared process and at tmux: never walk below either."""
         out: set[int] = set()
@@ -215,6 +254,8 @@ def find_targets(project: Path, exclude: Iterable[int] = ()) -> tuple[list[Targe
 
 def _gone(pid: int) -> bool:
     """A pid that is gone, or a zombie (the test's own children stay zombies until reaped)."""
+    if compat.is_windows():
+        return not compat.pid_alive(pid)
     stat = _read_stat(pid)
     return stat is None or stat[1] == "Z"
 
@@ -286,22 +327,78 @@ def kill_project(project: Path, *, exclude: Iterable[int] = (), grace: float = 3
                           window=None if started_from_chat else window)
 
     killed: dict[int, Target] = {}
-    for target in targets:
-        if _signal(target.pid, signal.SIGTERM):
-            killed[target.pid] = target
-    _wait_gone({t.pid for t in targets}, grace)
+    target_pids = {t.pid for t in targets}
+    by_target = {t.pid: t for t in targets}
+    if compat.is_windows():
+        procs, _ = _process_table()
+        by_pid = {p.pid: p for p in procs}
+        # End foreground drivers first: a live driver restarts a missing daemon and queues
+        # a retry on another worker, so kill would otherwise start new jobs while killing.
+        for target in targets:
+            p = by_pid.get(target.pid)
+            command = (" ".join(p.argv) if p else target.command).lower()
+            if "dispatch" in command and "--foreground" in command:
+                if _signal(target.pid, signal.SIGTERM):
+                    killed[target.pid] = target
+        asked: dict[int, Target] = {}
+        for path in sorted((project / ".aaagent" / "workers").glob("*.pid")):
+            try:
+                pid = int(path.read_text().strip())
+            except (OSError, ValueError):
+                continue
+            if pid in by_target:
+                asked[pid] = by_target[pid]
+                worker.stop(project, path.stem)
+        # Wait only for the daemons we asked to stop and their descendants among the targets:
+        # the chat and other targets have not been asked to stop yet.
+        children: dict[int, list[int]] = {}
+        for p in procs:
+            children.setdefault(p.ppid, []).append(p.pid)
+        spared_pids = {t.pid for t in spared}
+        wait_pids = set(asked)
+        for pid in asked:
+            stack = list(children.get(pid, []))
+            seen: set[int] = set()
+            while stack:
+                child = stack.pop()
+                if child in seen or child in spared_pids:
+                    continue
+                seen.add(child)
+                if child in target_pids:
+                    wait_pids.add(child)
+                stack.extend(children.get(child, []))
+        _wait_gone(wait_pids, grace)
+        for pid, target in asked.items():
+            if _gone(pid):
+                killed.setdefault(pid, target)
+        again, _ = find_targets(project, exclude)
+        # TerminateProcess is the only signal Windows has; never touch signal.SIGKILL here.
+        second: dict[int, Target] = {}
+        for target in [*targets, *again]:
+            if target.pid not in second and not _gone(target.pid):
+                second[target.pid] = target
+        for target in second.values():
+            if _signal(target.pid, signal.SIGTERM):
+                killed.setdefault(target.pid, target)
+        if second:
+            _wait_gone(set(second), 1.0)
+    else:
+        for target in targets:
+            if _signal(target.pid, signal.SIGTERM):
+                killed[target.pid] = target
+        _wait_gone(target_pids, grace)
 
-    # A daemon may have started a job meanwhile; everything still alive gets SIGKILL.
-    again, _ = find_targets(project, exclude)
-    second: dict[int, Target] = {}
-    for target in [*targets, *again]:
-        if target.pid not in second and not _gone(target.pid):
-            second[target.pid] = target
-    for target in second.values():
-        if _signal(target.pid, signal.SIGKILL):
-            killed.setdefault(target.pid, target)
-    if second:
-        _wait_gone(set(second), 1.0)
+        # A daemon may have started a job meanwhile; everything still alive gets SIGKILL.
+        again, _ = find_targets(project, exclude)
+        second = {}
+        for target in [*targets, *again]:
+            if target.pid not in second and not _gone(target.pid):
+                second[target.pid] = target
+        for target in second.values():
+            if _signal(target.pid, signal.SIGKILL):
+                killed.setdefault(target.pid, target)
+        if second:
+            _wait_gone(set(second), 1.0)
 
     seen: dict[int, Target] = {}
     for target in [*targets, *again]:

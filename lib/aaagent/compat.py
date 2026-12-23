@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import errno
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 # One byte far past the end of the file: every process locks the same byte, and the
 # rest of the file stays free for ordinary writes.
@@ -109,6 +112,70 @@ def detached_kwargs() -> dict:
     return {"start_new_session": True}
 
 
+# An npm `.cmd` shim quotes `"%dp0%\..."` or `"%~dp0\..."` for its real target.
+_NPM_SHIM_TARGET = re.compile(r'"%~?dp0%?[\\/]([^"]+)"', re.IGNORECASE)
+
+
+def resolve_argv(argv) -> list[str]:
+    """The real argv of `argv` on Windows; unchanged on POSIX.
+
+    `npm install -g @opencode/cli` installs an `opencode.cmd` shim. `subprocess` cannot find
+    `opencode` without the extension, and a `.cmd` runs through cmd.exe, which cuts multi-line
+    prompts at the first newline and expands `%`. Run the shim's real target directly instead.
+    """
+    args = list(argv)
+    if not is_windows() or not args:
+        return args
+    resolved = shutil.which(args[0]) or args[0]
+    rest = args[1:]
+    if not resolved.lower().endswith((".cmd", ".bat")):
+        return [resolved, *rest]
+    shim = Path(resolved)
+    try:
+        text = shim.read_text(errors="replace")
+    except OSError:
+        return [resolved, *rest]
+    target = None
+    for match in _NPM_SHIM_TARGET.finditer(text):
+        candidate = match.group(1)
+        if os.path.basename(candidate.replace("\\", "/")).lower() == "node.exe":
+            continue
+        target = candidate
+    if target is None:
+        return [resolved, *rest]
+    target = str(shim.parent / target.replace("\\", "/"))
+    if target.lower().endswith(".exe"):
+        return [target, *rest]
+    node = shim.parent / "node.exe"
+    if not node.is_file():
+        found = shutil.which("node")
+        node = Path(found) if found else None
+    if node is None:
+        return [resolved, *rest]
+    return [str(node), target, *rest]
+
+
+def under(path: str, folder: str) -> str | None:
+    """The part of `path` below `folder`, or None when `path` is not below it.
+
+    On Windows both `/` and `\\` count as separators and the comparison ignores case.
+    """
+    raw_path, raw_folder = str(path), str(folder)
+    if is_windows():
+        norm_path = raw_path.replace("\\", "/").lower()
+        norm_folder = raw_folder.replace("\\", "/").lower()
+    else:
+        norm_path, norm_folder = raw_path, raw_folder
+    norm_path, norm_folder = norm_path.rstrip("/"), norm_folder.rstrip("/")
+    if not norm_folder:
+        return raw_path.lstrip("/\\") if norm_path.startswith("/") else None
+    if norm_path == norm_folder:
+        return ""
+    if not norm_path.startswith(norm_folder + "/"):
+        return None
+    return raw_path[len(raw_folder.rstrip("/\\")):].lstrip("/\\")
+
+
 # -- liveness and killing ----------------------------------------------------------
 
 def _last_error() -> int:
@@ -170,7 +237,8 @@ def kill_tree(pid: int, force: bool = False) -> None:
         return
     try:
         os.killpg(pid, signal.SIGKILL if force else signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # A process group whose leader was already reaped can raise EPERM on macOS.
         pass
 
 

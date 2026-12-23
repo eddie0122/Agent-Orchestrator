@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-import fcntl
+import _thread
 import json
 import os
 import re
@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import backends, gitutil, sandbox
+from . import backends, compat, gitutil, sandbox
 from .backends import BOLD, DIM, GREEN, RED, RESET, color_enabled, paint
 from .config import REVIEWER, Config, infer_backend
 
@@ -108,6 +108,11 @@ def pid_file(project: Path, worker: str) -> Path:
     return workers_dir(project) / f"{worker}.pid"
 
 
+def stop_file(project: Path, worker: str) -> Path:
+    """Where `stop()` asks a Windows daemon to shut itself down cleanly."""
+    return workers_dir(project) / f"{worker}.stop"
+
+
 def log_file(project: Path, worker: str) -> Path:
     return workers_dir(project) / f"{worker}.log"
 
@@ -129,19 +134,14 @@ def write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
-    tmp.replace(path)
+    compat.replace(tmp, path)
 
 
 # -- liveness ---------------------------------------------------------------
 
 def pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+    """Kept as an alias: other modules and tests call `worker.pid_alive`."""
+    return compat.pid_alive(pid)
 
 
 def worker_pid(project: Path, worker: str) -> int | None:
@@ -161,8 +161,7 @@ def start_background(project: Path, worker: str) -> int:
     """
     workers_dir(project).mkdir(parents=True, exist_ok=True)
     with (workers_dir(project) / f"{worker}.lock").open("a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
+        with compat.locked(lock):
             existing = worker_pid(project, worker)
             if existing:
                 return existing
@@ -171,20 +170,25 @@ def start_background(project: Path, worker: str) -> int:
                 proc = subprocess.Popen(
                     [sys.executable, str(aaagent_bin), "worker", worker, "--quiet-wait"],
                     cwd=project, stdout=log, stderr=subprocess.STDOUT,
-                    stdin=subprocess.DEVNULL, start_new_session=True)
+                    stdin=subprocess.DEVNULL, **compat.detached_kwargs())
             for _ in range(50):
                 if worker_pid(project, worker):
                     break
                 time.sleep(0.1)
             return proc.pid
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def stop(project: Path, worker: str) -> bool:
     pid = worker_pid(project, worker)
     if not pid:
         return False
+    if compat.is_windows():
+        # On Windows SIGTERM would TerminateProcess without cleanup: ask the daemon to stop.
+        try:
+            stop_file(project, worker).write_text(f"{pid}\n")
+        except OSError:
+            return False
+        return True
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -278,14 +282,11 @@ def _unregister_proc(job_id: str) -> None:
 
 
 def _kill_all() -> None:
-    """SIGTERM the process group of every backend still running."""
+    """Kill the process group of every backend still running."""
     with _procs_lock:
         procs = list(_procs.values())
     for proc in procs:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        compat.kill_tree(proc.pid)
 
 
 class _Prefixed:
@@ -390,6 +391,9 @@ def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
     # opencode trusts $PWD over the real cwd, so a worktree job would work in the
     # directory aaagent dispatch was started in.
     env["PWD"] = str(workdir)
+    if backend == "claude" and compat.is_windows():
+        # Claude Code's PowerShell tool bypasses our Bash(...) deny rules.
+        env["CLAUDE_CODE_USE_POWERSHELL_TOOL"] = "0"
 
     log_path = Path(job["log"])
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -398,9 +402,10 @@ def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
     timed_out = threading.Event()
 
     with log_path.open("w") as log, open(log_path.with_suffix(".stderr"), "w") as err_log:
-        proc = subprocess.Popen(cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=err_log,
-                                stdin=subprocess.DEVNULL, text=True, start_new_session=True,
-                                env=env)
+        proc = subprocess.Popen(compat.resolve_argv(cmd), cwd=workdir,
+                                stdout=subprocess.PIPE, stderr=err_log,
+                                stdin=subprocess.DEVNULL, text=True,
+                                **compat.detached_kwargs(), env=env)
         _register_proc(job["id"], proc)
 
         activity_path = activity_file(project, job["worker"], job["id"])
@@ -481,12 +486,11 @@ def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
 
         def kill():
             timed_out.set()
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-                time.sleep(5)
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            compat.kill_tree(proc.pid)
+            if compat.is_windows():
+                return  # taskkill /F already killed the tree
+            time.sleep(5)
+            compat.kill_tree(proc.pid, force=True)
 
         timer = threading.Timer(float(job.get("timeout", cfg.job_timeout_seconds)), kill)
         timer.daemon = True
@@ -514,9 +518,9 @@ def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
             code = proc.wait()
         except BaseException:
             try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+                compat.kill_tree(proc.pid)
+            except OSError:
+                pass  # never mask the original KeyboardInterrupt or exception
             raise
         finally:
             timer.cancel()
@@ -620,7 +624,8 @@ def _code_imports() -> bool:
     return done.returncode == 0
 
 
-def _restart_if_code_changed(started_with: float, tag: str, last_check: list) -> None:
+def _restart_if_code_changed(started_with: float, tag: str, last_check: list,
+                             project: Path | None = None) -> None:
     """Re-exec the daemon when aaagent's code is newer than `started_with` and imports cleanly.
 
     `last_check` holds the monotonic time of the last check in element 0, so the files are
@@ -646,10 +651,53 @@ def _restart_if_code_changed(started_with: float, tag: str, last_check: list) ->
         return
     last_check[1] = None
     print(f"{tag} aaagent was updated; restarting with the new code", flush=True)
+    if compat.is_windows():
+        # os.execv mangles arguments with spaces and keeps the pid; spawn a replacement instead.
+        root = Path(project) if project is not None else Path.cwd()
+        own_pid_files: list[Path] = []
+        for path in (root / ".aaagent" / "workers").glob("*.pid"):
+            try:
+                if path.read_text().strip() == str(os.getpid()):
+                    own_pid_files.append(path)
+                    path.unlink()
+            except OSError:
+                pass
+        try:
+            subprocess.Popen(
+                [sys.executable, *sys.argv],
+                stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=subprocess.STDOUT,
+                **compat.detached_kwargs())
+        except OSError as exc:
+            for path in own_pid_files:
+                try:
+                    path.write_text(f"{os.getpid()}\n")
+                except OSError:
+                    pass
+            print(f"{tag} could not restart: {exc}", flush=True)
+            return
+        raise SystemExit(0)
     try:
         os.execv(sys.executable, [sys.executable, *sys.argv])
     except OSError as exc:
         print(f"{tag} could not restart: {exc}", flush=True)
+
+
+def _watch_stop_file(project: Path, worker: str) -> None:
+    """On Windows, look for our `.stop` file every half second and interrupt the main thread."""
+    path = stop_file(project, worker)
+    me = str(os.getpid())
+    while True:
+        time.sleep(0.5)
+        try:
+            if not path.is_file() or path.read_text().strip() != me:
+                continue
+            path.unlink(missing_ok=True)
+            # interrupt_main FIRST: the main thread may be blocked reading a job's pipe,
+            # which only ends when _kill_all() terminates that job.
+            _thread.interrupt_main()
+            _kill_all()
+        except OSError:
+            pass
 
 
 def _project_gone(project: Path, last: list) -> bool:
@@ -708,7 +756,7 @@ def _serve_pool(project: Path, worker: str, cfg: Config, tag: str, n: int,
                 if _project_gone(project, project_check):
                     print(f"{tag} the project folder is gone; stopping.", flush=True)
                     return 0
-                _restart_if_code_changed(started_with, tag, last_check)
+                _restart_if_code_changed(started_with, tag, last_check, project)
                 if not waiting_shown and not quiet_wait:
                     print(f"{tag} waiting for a plan…", flush=True)
                 waiting_shown = True
@@ -747,9 +795,20 @@ def serve(project: Path, worker: str, once: bool = False, quiet_wait: bool = Fal
     queue_dir(project, worker).mkdir(parents=True, exist_ok=True)
     pid_file(project, worker).write_text(f"{os.getpid()}\n")
 
-    def on_term(signum, frame):
-        raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, on_term)
+    if compat.is_windows():
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        path = stop_file(project, worker)
+        try:
+            if path.is_file() and path.read_text().strip() != str(os.getpid()):
+                path.unlink()
+        except OSError:
+            pass
+        threading.Thread(target=_watch_stop_file, args=(project, worker),
+                         name=f"{worker}-stop", daemon=True).start()
+    else:
+        def on_term(signum, frame):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, on_term)
 
     # A job left as .running by a crashed daemon is put back in the queue.
     for stale in queue_dir(project, worker).glob("*.running.json"):
@@ -782,7 +841,7 @@ def serve(project: Path, worker: str, once: bool = False, quiet_wait: bool = Fal
                 if _project_gone(project, project_check):
                     print(f"{tag} the project folder is gone; stopping.", flush=True)
                     return 0
-                _restart_if_code_changed(started_with, tag, last_check)
+                _restart_if_code_changed(started_with, tag, last_check, project)
                 if not waiting_shown and not quiet_wait:
                     print(f"{tag} waiting for a plan…", flush=True)
                 waiting_shown = True
@@ -802,3 +861,10 @@ def serve(project: Path, worker: str, once: bool = False, quiet_wait: bool = Fal
         f = pid_file(project, worker)
         if f.is_file() and f.read_text().strip() == str(os.getpid()):
             f.unlink()
+        if compat.is_windows():
+            s = stop_file(project, worker)
+            try:
+                if s.is_file() and s.read_text().strip() == str(os.getpid()):
+                    s.unlink()
+            except OSError:
+                pass
