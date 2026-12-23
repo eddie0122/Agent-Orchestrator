@@ -842,6 +842,24 @@ def _sandbox_backends(cfg) -> tuple[bool, bool]:
     return claude_workers, opencode_workers
 
 
+def _backend_needed(cfg, backend: str) -> bool:
+    """Whether the planner, the reviewer or any worker uses `backend`."""
+    if cfg.planner_backend == backend:
+        return True
+    try:
+        if not cfg.reviewer_is_planner and cfg.reviewer_backend == backend:
+            return True
+    except ConfigError:
+        pass
+    for name in cfg.worker_names():
+        try:
+            if cfg.worker_backend(name) == backend:
+                return True
+        except ConfigError:
+            pass
+    return False
+
+
 def cmd_doctor(args) -> int:
     root = gitutil.find_project(Path.cwd())
     cfg = Config.load(root)
@@ -849,21 +867,28 @@ def cmd_doctor(args) -> int:
     print(f"aaagent {__version__} at {ROOT}")
     good &= _check(sys.version_info >= (3, 11), f"python {sys.version.split()[0]} (needs 3.11+)")
     good &= _check(bool(shutil.which("git")), "git")
+    opencode_needed = _backend_needed(cfg, "opencode")
     opencode_planner = cfg.planner_backend == "opencode"
     oc = shutil.which(cfg.opencode_bin) or (cfg.opencode_bin if Path(cfg.opencode_bin).is_file() else None)
     install_hint = ("install: npm install -g @opencode/cli" if compat.is_windows()
                     else "install: curl -fsSL https://opencode.ai/install | bash")
     install_script = "install.ps1" if compat.is_windows() else "install.sh"
     if opencode_planner:
-        good &= _check(bool(oc), "opencode (needed by the planner chat)", install_hint)
+        ok = _check(bool(oc), "opencode (needed by the planner chat)", install_hint,
+                    optional=not opencode_needed)
+        good &= ok or not opencode_needed
     else:
-        good &= _check(bool(oc), f"opencode ({oc or cfg.opencode_bin})", install_hint)
+        ok = _check(bool(oc), f"opencode ({oc or cfg.opencode_bin})", install_hint,
+                    optional=not opencode_needed)
+        good &= ok or not opencode_needed
     model_list = []
     if oc:
         auth = _run_quiet([oc, "auth", "list"], 30)
-        good &= _check("OpenCode Go" in auth or "opencode" in auth.lower(), "opencode logged in to OpenCode Go",
-                       "run: opencode auth login")
-        model_list = _run_quiet([oc, "models"], 60).split()
+        ok = _check("OpenCode Go" in auth or "opencode" in auth.lower(), "opencode logged in to OpenCode Go",
+                    "run: opencode auth login", optional=not opencode_needed)
+        good &= ok or not opencode_needed
+        if opencode_needed:
+            model_list = _run_quiet([oc, "models"], 60).split()
         if opencode_planner:
             planner_model = cfg.planner_model
             good &= _check(planner_model in model_list, f"planner: {planner_model} (opencode)",
@@ -935,19 +960,10 @@ def cmd_doctor(args) -> int:
     if oc:
         agents_dir = Path.home() / ".config" / "opencode" / "agents"
         for agent in (cfg.implement_agent, cfg.commit_agent, cfg.review_agent):
-            good &= _check((agents_dir / f"{agent}.md").is_file(), f"opencode agent {agent}",
-                           f"re-run {install_script}")
-    claude_needed = cfg.planner_backend == "claude"
-    if not claude_needed:
-        try:
-            claude_needed = (not cfg.reviewer_is_planner and cfg.reviewer_backend == "claude")
-        except ConfigError:
-            claude_needed = False
-    if not claude_needed:
-        try:
-            claude_needed = any(cfg.worker_backend(name) == "claude" for name in cfg.worker_names())
-        except ConfigError:
-            claude_needed = False
+            ok = _check((agents_dir / f"{agent}.md").is_file(), f"opencode agent {agent}",
+                        f"re-run {install_script}", optional=not opencode_needed)
+            good &= ok or not opencode_needed
+    claude_needed = _backend_needed(cfg, "claude")
     if compat.is_windows():
         bash = _git_bash()
         label = "Git Bash (Claude Code hooks)" + (f" ({bash})" if bash else "")

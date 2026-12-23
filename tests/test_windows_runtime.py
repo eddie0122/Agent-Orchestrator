@@ -751,6 +751,32 @@ class BackendsWindowsTest(unittest.TestCase):
                 self.assertEqual(backends.find_claude(cfg), str(bin_dir / "claude.exe"))
                 self.assertEqual(backends.find_agy(cfg), str(bin_dir / "agy.exe"))
 
+    def test_find_agy_checks_the_google_windows_install_location(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            appdata = Path(tmp) / "AppData" / "Local"
+            agy = appdata / "agy" / "bin" / "agy.exe"
+            agy.parent.mkdir(parents=True)
+            agy.write_text("")
+            cfg = config.Config.load(home)
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(appdata)}, clear=True), \
+                    mock.patch.object(compat, "is_windows", return_value=True), \
+                    mock.patch.object(backends.shutil, "which", return_value=None), \
+                    mock.patch.object(backends.Path, "home", return_value=home), \
+                    mock.patch.object(backends, "is_macos", return_value=False):
+                self.assertEqual(backends.find_agy(cfg), str(agy))
+
+    def test_find_agy_returns_none_without_localappdata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            cfg = config.Config.load(home)
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.object(compat, "is_windows", return_value=True), \
+                    mock.patch.object(backends.shutil, "which", return_value=None), \
+                    mock.patch.object(backends.Path, "home", return_value=home), \
+                    mock.patch.object(backends, "is_macos", return_value=False):
+                self.assertIsNone(backends.find_agy(cfg))
+
     def test_find_claude_looks_for_bundled_claude_exe(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

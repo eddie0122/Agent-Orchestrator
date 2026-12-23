@@ -104,6 +104,12 @@ def find_agy(cfg: Config) -> str | None:
     local = home / ".local" / "bin" / ("agy.exe" if compat.is_windows() else "agy")
     if local.is_file():
         return str(local)
+    if compat.is_windows():
+        localappdata = os.environ.get("LOCALAPPDATA")
+        if localappdata:
+            cand = Path(localappdata) / "agy" / "bin" / "agy.exe"
+            if cand.is_file():
+                return str(cand)
     if is_macos():
         for cand in MACOS_AGY_FALLBACKS:
             if Path(cand).is_file():

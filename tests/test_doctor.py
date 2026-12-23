@@ -71,7 +71,8 @@ class DoctorTest(unittest.TestCase):
     def doctor(self, help_text: str = HELP, version: str = "opencode v2.2.7",
                claude: str | None = None, raise_for: str | None = None,
                raise_exc: BaseException | None = None,
-               macos: bool = False, agy: str | None = None) -> tuple[int, str, list[list[str]]]:
+               macos: bool = False, agy: str | None = None,
+               opencode: str | None = "/fake/opencode") -> tuple[int, str, list[list[str]]]:
         calls: list[list[str]] = []
 
         def fake_run(argv, *args, **kwargs):
@@ -99,7 +100,7 @@ class DoctorTest(unittest.TestCase):
             if name == "git":
                 return "/usr/bin/git"
             if name == "opencode":
-                return "/fake/opencode"
+                return opencode
             return None
 
         out = io.StringIO()
@@ -204,6 +205,67 @@ class DoctorTest(unittest.TestCase):
         self.assertTrue(self.line_with(out, "tmux (optional").strip().startswith("warn"), out)
         self.assertIn("brew install tmux", out)
         self.assertNotIn("apt-get", out)
+
+    def test_claude_planner_and_worker_pass_without_opencode(self):
+        os.environ["AAAGENT_OPENCODE_BIN"] = str(Path(self.tmp.name) / "no-opencode")
+        self.config('[orchestrator]\nmodel = "opus"\n[workers.worker1]\nmodel = "sonnet"\n')
+        code, out, calls = self.doctor(opencode=None, claude="/fake/claude")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.line_with(out, "opencode (").strip().startswith("warn"), out)
+        self.assertIn("all good.", out)
+        self.assertFalse(any(call[-1:] == ["models"] for call in calls), out)
+
+    def test_antigravity_planner_and_worker_pass_without_opencode_or_claude(self):
+        os.environ["AAAGENT_OPENCODE_BIN"] = str(Path(self.tmp.name) / "no-opencode")
+        agy = str(ROOT / "tests" / "fake_agy.py")
+        os.environ["AAAGENT_AGY_BIN"] = agy
+        self.config('[orchestrator]\nmodel = "antigravity/gemini-4-neon-high"\n'
+                    '[workers.worker1]\nmodel = "antigravity/gemini-4-neon-high"\n')
+        code, out, _ = self.doctor(opencode=None, claude=None, agy=agy)
+        self.assertEqual(code, 0, out)
+        self.assertIn("planner: antigravity/gemini-4-neon-high (antigravity)", out)
+        self.assertIn("worker worker1: antigravity/gemini-4-neon-high (antigravity)", out)
+        self.assertTrue(self.line_with(out, "opencode (").strip().startswith("warn"), out)
+        self.assertIn("all good.", out)
+
+    def test_unused_opencode_is_installed_without_running_models(self):
+        self.config('[orchestrator]\nmodel = "opus"\n[workers.worker1]\nmodel = "sonnet"\n')
+        code, out, calls = self.doctor(claude="/fake/claude")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.line_with(out, "opencode (").strip().startswith("ok"), out)
+        self.assertIn("all good.", out)
+        self.assertFalse(any(call[0] == "/fake/opencode" and call[-1:] == ["models"]
+                             for call in calls), out)
+
+    def test_opencode_worker_requires_opencode(self):
+        os.environ["AAAGENT_OPENCODE_BIN"] = str(Path(self.tmp.name) / "no-opencode")
+        self.config(f'[orchestrator]\nmodel = "opus"\n'
+                    f'[workers.worker1]\nmodel = "{DS}"\n')
+        code, out, _ = self.doctor(opencode=None, claude="/fake/claude")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(self.line_with(out, "opencode (").strip().startswith("FAIL"), out)
+        self.assertIn("some checks failed.", out)
+
+    def test_opencode_reviewer_requires_opencode(self):
+        os.environ["AAAGENT_OPENCODE_BIN"] = str(Path(self.tmp.name) / "no-opencode")
+        self.config('[orchestrator]\nmodel = "opus"\n'
+                    '[workers.worker1]\nmodel = "sonnet"\n'
+                    f'[reviewer]\nmodel = "{DS}"\n')
+        code, out, _ = self.doctor(opencode=None, claude="/fake/claude")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(self.line_with(out, "opencode (").strip().startswith("FAIL"), out)
+        self.assertIn("some checks failed.", out)
+
+    def test_broken_worker_does_not_hide_an_opencode_worker(self):
+        os.environ["AAAGENT_OPENCODE_BIN"] = str(Path(self.tmp.name) / "no-opencode")
+        self.config('[orchestrator]\nmodel = "opus"\n'
+                    '[workers.worker1]\nthinking = "high"\n'
+                    f'[workers.worker2]\nmodel = "{DS}"\n')
+        code, out, _ = self.doctor(opencode=None, claude="/fake/claude")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(self.line_with(out, "opencode (").strip().startswith("FAIL"), out)
+        self.assertTrue(self.line_with(out, "worker worker1: no model").strip().startswith("FAIL"), out)
+        self.assertIn("some checks failed.", out)
 
 
 class AttachHelpTest(unittest.TestCase):
