@@ -17,7 +17,6 @@ Files, inside `.aaagent/`:
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import shutil
@@ -28,7 +27,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import gitutil, tasks
+from . import compat, gitutil, tasks
 from .config import BRANCH_MODES, Config, project_config_path, set_toml_value
 
 # The first word of a task's slug picks the branch prefix; anything else is a feature.
@@ -91,7 +90,7 @@ def pr_lock(project: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+") as fh:
         try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            compat.try_lock(fh)
         except BlockingIOError:
             raise tasks.FlowError(
                 "another `aaagent pr` or `aaagent branch-done` is already running for this "
@@ -101,7 +100,7 @@ def pr_lock(project: Path):
             yield
         finally:
             _pr_lock_state.depth = 0
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            compat.unlock(fh)
 
 
 def _load_json(path: Path) -> dict | None:
@@ -118,7 +117,7 @@ def _save_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
-    tmp.replace(path)
+    compat.replace(tmp, path)
 
 
 def _closed_files(project: Path) -> list[Path]:
@@ -331,10 +330,7 @@ def _tail(output: str | bytes | None) -> list[str]:
 
 def _kill_group(pid: int, sig: int) -> None:
     """Signal an integration command's process group; a group that is already gone is fine."""
-    try:
-        os.killpg(pid, sig)
-    except ProcessLookupError:
-        pass
+    compat.kill_tree(pid, force=sig != signal.SIGTERM)
 
 
 def run_command(cwd: Path, cmd: str, timeout_minutes: float) -> dict:
@@ -350,7 +346,7 @@ def run_command(cwd: Path, cmd: str, timeout_minutes: float) -> dict:
     try:
         proc = subprocess.Popen(cmd, shell=True, cwd=cwd, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, start_new_session=True)
+                                text=True, **compat.detached_kwargs())
     except OSError as exc:
         result["tail"] = [str(exc)]
         return result
@@ -362,7 +358,7 @@ def run_command(cwd: Path, cmd: str, timeout_minutes: float) -> dict:
         try:
             output, _ = proc.communicate(timeout=INTEGRATION_KILL_GRACE)
         except subprocess.TimeoutExpired:
-            _kill_group(proc.pid, signal.SIGKILL)
+            _kill_group(proc.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
             output, _ = proc.communicate()
         result["tail"] = _tail(output or exc.stdout)
         return result

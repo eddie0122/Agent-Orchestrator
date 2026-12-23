@@ -8,7 +8,6 @@ the loop themselves: `aaagent wait` also follows the driver while it is alive.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import signal
@@ -18,7 +17,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import proc, tasks, worker
+from . import compat, proc, tasks, worker
 from .config import ROOT
 
 
@@ -35,11 +34,8 @@ def _lock(task: tasks.Task):
     """Serialize the start and the finish of one task's driver across processes."""
     task.path.mkdir(parents=True, exist_ok=True)
     with (task.path / "driver.lock").open("a+") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
+        with compat.locked(fh):
             yield
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def _record(task: tasks.Task) -> dict | None:
@@ -65,7 +61,7 @@ def running(task: tasks.Task) -> dict | None:
     if not record or record.get("exit_code") is not None:
         return None
     pid = record.get("pid")
-    if not isinstance(pid, int) or not worker.pid_alive(pid):
+    if not isinstance(pid, int) or not compat.pid_alive(pid):
         return None
     return record if _matches(pid, task.id) else None
 
@@ -92,7 +88,7 @@ def start(project: Path, task: tasks.Task, worker_override: str | None = None,
         with log.open("a") as fh:
             proc = subprocess.Popen(args, cwd=project, env=env, stdout=fh,
                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    start_new_session=True)
+                                    **compat.detached_kwargs())
         record = {"pid": proc.pid, "started": tasks.now(), "log": str(log), "offset": offset,
                   "task": task.id, "args": args}
         worker.write_json(driver_file(task), record)
@@ -172,7 +168,11 @@ def follow(task: tasks.Task, record: dict, proc: subprocess.Popen | None = None,
             emit(pending + chunk.decode("utf-8", "replace"))
 
     handlers = {}
-    for sig in (signal.SIGTERM, signal.SIGHUP):
+    sigs = [signal.SIGTERM]
+    sighup = getattr(signal, "SIGHUP", None)
+    if sighup is not None:
+        sigs.append(sighup)
+    for sig in sigs:
         try:
             handlers[sig] = signal.signal(sig, _on_signal)
         except (ValueError, OSError):
@@ -187,7 +187,7 @@ def follow(task: tasks.Task, record: dict, proc: subprocess.Popen | None = None,
                 return int(record["exit_code"])
             # A child we started must be reaped with poll(): a zombie still answers os.kill.
             alive = (proc.poll() is None if proc is not None else
-                     (isinstance(pid, int) and worker.pid_alive(pid) and _matches(pid, task.id)))
+                     (isinstance(pid, int) and compat.pid_alive(pid) and _matches(pid, task.id)))
             if not alive:
                 record = _record(task)      # finish() may have won the race just after poll()
                 if record and record.get("pid") == pid and record.get("exit_code") is not None:

@@ -8,11 +8,11 @@ with the folder as its work tree, and every git call about the project goes ther
 
 from __future__ import annotations
 
-import fcntl
 import os
 import subprocess
 from pathlib import Path
 
+from . import compat
 from .config import Config
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -79,22 +79,23 @@ def ensure_shadow(project: Path) -> None:
     agent = project / AGENT_DIR
     agent.mkdir(parents=True, exist_ok=True)
     with (agent / "shadow.lock").open("a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        if (shadow_dir(project) / "HEAD").exists():
-            return
-        env = _shadow_env(project)
-        _run(project, ["init", "-q"], env)
-        _run(project, ["config", "user.name", "aaagent"], env)
-        _run(project, ["config", "user.email", "aaagent@localhost"], env)
-        _run(project, ["config", "commit.gpgsign", "false"], env)
-        exclude = shadow_dir(project) / "info" / "exclude"
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        text = exclude.read_text() if exclude.exists() else ""
-        if f"/{AGENT_DIR}/" not in text.split():
-            with exclude.open("a") as fh:
-                fh.write(("" if text.endswith("\n") or not text else "\n") + f"/{AGENT_DIR}/\n")
-        _run(project, ["add", "-A"], env)
-        _run(project, ["commit", "-q", "--allow-empty", "-m", "aaagent: starting point"], env)
+        with compat.locked(lock):
+            if (shadow_dir(project) / "HEAD").exists():
+                return
+            env = _shadow_env(project)
+            _run(project, ["init", "-q"], env)
+            _run(project, ["config", "user.name", "aaagent"], env)
+            _run(project, ["config", "user.email", "aaagent@localhost"], env)
+            _run(project, ["config", "commit.gpgsign", "false"], env)
+            exclude = shadow_dir(project) / "info" / "exclude"
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            text = exclude.read_text() if exclude.exists() else ""
+            if f"/{AGENT_DIR}/" not in text.split():
+                with exclude.open("a") as fh:
+                    fh.write(("" if text.endswith("\n") or not text else "\n")
+                             + f"/{AGENT_DIR}/\n")
+            _run(project, ["add", "-A"], env)
+            _run(project, ["commit", "-q", "--allow-empty", "-m", "aaagent: starting point"], env)
 
 
 def _git_run(project: Path, args, timeout: float | None = None) -> subprocess.CompletedProcess:

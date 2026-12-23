@@ -11,7 +11,6 @@ Layout inside a project:
 
 from __future__ import annotations
 
-import fcntl
 import fnmatch
 import hashlib
 import json
@@ -23,7 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import gitutil
+from . import compat, gitutil
 from .config import ROOT, Config
 
 AGENT_DIR = ".aaagent"
@@ -276,7 +275,7 @@ class Task:
             f"state.json.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
             tmp.write_text(json.dumps(state, indent=2) + "\n")
-            tmp.replace(self.state_file)
+            compat.replace(tmp, self.state_file)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
@@ -302,13 +301,13 @@ class Task:
                 held[path] = depth
             return
         with path.open("a+") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            compat.lock(fh)
             held[path] = 1
             try:
                 yield
             finally:
                 held[path] = 0
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                compat.unlock(fh)
 
     def update(self, **changes) -> dict:
         with self._state_lock():
@@ -340,11 +339,8 @@ def _create_lock(project: Path):
     path = agent_dir(project) / "create-task.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
+        with compat.locked(fh):
             yield
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def create(project: Path, name: str) -> Task:
@@ -555,13 +551,13 @@ def active_lock(project: Path):
     path = active_lock_file(project)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        compat.lock(fh)
         _lock_state.depth = 1
         try:
             yield
         finally:
             _lock_state.depth = 0
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            compat.unlock(fh)
 
 
 def _read_active(project: Path) -> list[str]:
@@ -588,7 +584,7 @@ def _save_active(project: Path, ids: list[str]) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(ids, indent=2) + "\n")
-    tmp.replace(f)
+    compat.replace(tmp, f)
 
 
 def _prune_active(project: Path, ids: list[str]) -> tuple[list[str], bool]:

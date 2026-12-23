@@ -2,19 +2,23 @@
 
 Linux exposes `/proc`; macOS has no `/proc`, so the process table and per-pid state come
 from `ps`, while exact argv and environment come from `KERN_PROCARGS2` via `sysctl`.
-Other systems use `ps` with no environment.
+Windows uses PowerShell and `Get-CimInstance Win32_Process`. Other systems use `ps` with
+no environment.
 """
 
 from __future__ import annotations
 
 import ctypes
 import errno
+import json
 import os
 import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import compat
 
 _MAX_PROCARGS = 4 * 1024 * 1024
 _SYSCTL = None
@@ -32,6 +36,125 @@ class Proc:
 
 def _has_proc() -> bool:
     return Path("/proc/self/stat").exists()
+
+
+# -- Windows command lines ---------------------------------------------------------
+
+def split_windows_command(text: str) -> list[str]:
+    """Split a Windows command line as `CommandLineToArgvW` does.
+
+    Whitespace separates arguments outside double quotes. A backslash is literal unless
+    it comes immediately before a double quote: `2n` backslashes and a quote give `n`
+    backslashes and a quote delimiter; `2n+1` backslashes and a quote give `n`
+    backslashes and a literal quote. Inside quotes, a doubled quote is a literal quote.
+    """
+    args: list[str] = []
+    if not text:
+        return args
+    current: list[str] = []
+    in_quotes = False
+    have_arg = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in " \t" and not in_quotes:
+            if have_arg:
+                args.append("".join(current))
+                current = []
+                have_arg = False
+            i += 1
+            continue
+        if ch == '"':
+            if in_quotes and i + 1 < n and text[i + 1] == '"':
+                current.append('"')
+                i += 2
+                have_arg = True
+                continue
+            in_quotes = not in_quotes
+            have_arg = True
+            i += 1
+            continue
+        if ch == "\\":
+            start = i
+            while i < n and text[i] == "\\":
+                i += 1
+            count = i - start
+            if i < n and text[i] == '"':
+                current.append("\\" * (count // 2))
+                if count % 2:
+                    current.append('"')
+                    i += 1
+                else:
+                    if in_quotes and i + 1 < n and text[i + 1] == '"':
+                        current.append('"')
+                        i += 2
+                    else:
+                        in_quotes = not in_quotes
+                        i += 1
+            else:
+                current.append("\\" * count)
+            have_arg = True
+            continue
+        current.append(ch)
+        have_arg = True
+        i += 1
+    if have_arg:
+        args.append("".join(current))
+    return args
+
+
+# -- Windows Win32_Process queries -------------------------------------------------
+
+def _windows_query(filter_pid: int | None = None) -> list[dict] | None:
+    """Rows from `Get-CimInstance Win32_Process`, or None on any failure."""
+    query = ("Get-CimInstance Win32_Process"
+             + (f' -Filter "ProcessId={int(filter_pid)}"' if filter_pid is not None else "")
+             + " | Select-Object ProcessId,ParentProcessId,CommandLine,Name"
+             + " | ConvertTo-Json -Compress")
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
+            capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    text = done.stdout.strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list):
+        return None
+    return [row for row in data if isinstance(row, dict)]
+
+
+def _windows_int(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _windows_argv(row: dict) -> list[str]:
+    command = row.get("CommandLine")
+    if command:
+        return split_windows_command(str(command))
+    name = row.get("Name")
+    return [str(name)] if name else []
+
+
+def _windows_proc(row: dict) -> Proc | None:
+    pid = _windows_int(row.get("ProcessId"))
+    ppid = _windows_int(row.get("ParentProcessId"))
+    if pid is None or ppid is None:
+        return None
+    return Proc(pid, ppid, "R", _windows_argv(row), {})
 
 
 # -- Linux /proc reads -------------------------------------------------------------
@@ -236,6 +359,17 @@ def _kern_procargs2(pid: int) -> tuple[list[str], dict[str, str]] | None:
 
 def read_stat(pid: int) -> tuple[int, str] | None:
     """(ppid, state first char) of a pid, or None when it is gone/unreadable."""
+    if compat.is_windows():
+        rows = _windows_query(pid)
+        if not rows:
+            return None
+        for row in rows:
+            if _windows_int(row.get("ProcessId")) != int(pid):
+                continue
+            ppid = _windows_int(row.get("ParentProcessId"))
+            if ppid is not None:
+                return ppid, "R"
+        return None
     if _has_proc():
         return _proc_stat(pid)
     return _ps_stat(pid)
@@ -243,6 +377,14 @@ def read_stat(pid: int) -> tuple[int, str] | None:
 
 def read_cmdline(pid: int) -> list[str]:
     """The argv of a pid, or [] when it is gone/unreadable."""
+    if compat.is_windows():
+        rows = _windows_query(pid)
+        if not rows:
+            return []
+        for row in rows:
+            if _windows_int(row.get("ProcessId")) == int(pid):
+                return _windows_argv(row)
+        return []
     if _has_proc():
         return _proc_cmdline(pid)
     if sys.platform == "darwin":
@@ -254,6 +396,8 @@ def read_cmdline(pid: int) -> list[str]:
 
 def read_environ(pid: int) -> dict[str, str]:
     """The environment of a pid, or {} when it is gone/unreadable/unsupported."""
+    if compat.is_windows():
+        return {}
     if _has_proc():
         return _proc_environ(pid)
     if sys.platform == "darwin":
@@ -265,6 +409,16 @@ def read_environ(pid: int) -> dict[str, str]:
 
 def process_table() -> tuple[list[Proc], bool]:
     """The live (non-zombie) processes, and whether environ reading is supported."""
+    if compat.is_windows():
+        rows = _windows_query()
+        if rows is None:
+            return [], False
+        procs: list[Proc] = []
+        for row in rows:
+            found = _windows_proc(row)
+            if found is not None:
+                procs.append(found)
+        return procs, False
     if _has_proc():
         procs: list[Proc] = []
         try:
