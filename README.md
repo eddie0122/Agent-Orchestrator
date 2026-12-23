@@ -389,6 +389,8 @@ model = "sonnet"      # thinking = "high" sets claude --effort
 
 Claude workers use the same Claude subscription and usage limit as the chat. `workers.claude_bin` points them at another binary; empty means the chat's.
 
+The Claude names offered in the pickers are the aliases (`opus`, `sonnet`, `haiku`, `fable`) plus the models in Claude Code's own cached catalog (`~/.claude/cache/model-catalog`, or `$CLAUDE_CONFIG_DIR/cache/model-catalog`), so new models show up after Claude Code refreshes it; without a readable cache a built-in list is used. Any other model name can still be typed.
+
 ### Who reviews
 
 By default the planner reviews every round itself: you run `aaagent dispatch` for the implement/fix round, read the report, write `review-N.md`, and dispatch again. Give the reviewer its own model and one dispatch does the whole loop by itself:

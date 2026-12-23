@@ -34,6 +34,7 @@ class ReviewerTest(unittest.TestCase):
             "AAAGENT_OPENCODE_BIN": str(FAKE),
             "AAAGENT_USER_CONFIG": str(self.user_config),
             "AAAGENT_PROJECT": str(self.project),
+            "CLAUDE_CONFIG_DIR": str(Path(self.tmp.name) / "claude"),
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
         })
@@ -239,7 +240,7 @@ class ReviewerTest(unittest.TestCase):
         self.assertIsNone(data["backend"])
         self.assertEqual(data["choices"], ["planner", DS, GLM, "opencode-go/kimi-k3",
                                            "opus", "sonnet", "haiku", "fable",
-                                           "claude-opus-5-5", "claude-sonnet-5-5",
+                                           "claude-opus-5-6", "claude-sonnet-5-6",
                                            "claude-haiku-5-5", "claude-fable-5-2"])
         self.assertEqual(sorted(data["workers"]), ["worker1", "worker2"])
         self.assertEqual(data["workers"]["worker2"]["model"], GLM)

@@ -16,9 +16,12 @@ DEFAULT_CONFIG = ROOT / "config.default.toml"
 USER_CONFIG = Path(os.environ.get("AAAGENT_USER_CONFIG", Path.home() / ".config" / "aaagent" / "config.toml"))
 AGENT_DIR_NAME = ".aaagent"
 
-# Suggested Claude models for `aaagent model`; any other name may still be typed.
-PLANNER_CHOICES = ["opus", "sonnet", "haiku", "fable",
-                   "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]
+# Claude Code's aliases for the latest model of each family.
+CLAUDE_ALIASES = ["opus", "sonnet", "haiku", "fable"]
+# Suggested Claude models when Claude Code's own catalog cannot be read
+# (see models.claude_choices); any other name may still be typed.
+PLANNER_CHOICES = [*CLAUDE_ALIASES, "claude-opus-5-6", "claude-sonnet-5-6",
+                   "claude-haiku-5-5", "claude-fable-5-2"]
 
 # Thinking levels: Claude Code's `--effort` values, and the fallback opencode variants.
 PLANNER_THINKING = ["low", "medium", "high", "xhigh", "max"]

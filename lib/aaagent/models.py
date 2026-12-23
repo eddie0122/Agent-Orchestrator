@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import os
 import re
 import shutil
 import subprocess
@@ -10,10 +12,11 @@ import tomllib
 from pathlib import Path
 
 from . import sandbox
-from .config import (PLANNER_CHOICES, PLANNER_THINKING, PLANNER_MODEL_ALIASES, REVIEWER,
-                     BACKENDS, WORKER_THINKING_FALLBACK, MIN_REVIEW_ROUNDS, MAX_REVIEW_ROUNDS,
-                     Config, file_worker_names, infer_backend, project_config_path, seed_workers,
-                     remove_toml_section, set_toml_value, user_config_path)
+from .config import (CLAUDE_ALIASES, PLANNER_CHOICES, PLANNER_THINKING, PLANNER_MODEL_ALIASES,
+                     REVIEWER, BACKENDS, WORKER_THINKING_FALLBACK, MIN_REVIEW_ROUNDS,
+                     MAX_REVIEW_ROUNDS, Config, file_worker_names, infer_backend,
+                     project_config_path, seed_workers, remove_toml_section, set_toml_value,
+                     user_config_path)
 from .tasks import FlowError
 PLANNER = "planner"
 PLANNER_ALIASES = {"planner", "orchestrator", "claude"}
@@ -55,15 +58,94 @@ def worker_choices(cfg: Config) -> list[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
+CATALOG_MODEL_ID_RE = r"claude-[A-Za-z0-9._-]+"
+
+
+def _catalog_fetched_at(data: dict) -> float:
+    """Numeric `fetchedAt` of a cached catalog; 0 when missing or not a number."""
+    value = data.get("fetchedAt")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
+def _catalog_file_models(data: object) -> list[str]:
+    """Usable model ids from one cached catalog file; [] when its shape is bad."""
+    if not isinstance(data, dict):
+        return []
+    catalog = data.get("catalog")
+    if not isinstance(catalog, dict):
+        return []
+    config = catalog.get("config")
+    if not isinstance(config, dict):
+        return []
+    entries = config.get("models")
+    if not isinstance(entries, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        mid = entry.get("id")
+        if not isinstance(mid, str) or not re.fullmatch(CATALOG_MODEL_ID_RE, mid):
+            continue
+        if entry.get("section") == "deprecated":
+            continue
+        disabled = entry.get("disabled")
+        if disabled is not None and disabled is not False:
+            continue
+        if mid not in seen:
+            seen.add(mid)
+            out.append(mid)
+    return out
+
+
+def catalog_models() -> list[str]:
+    """Full Claude model ids from Claude Code's cached catalog; [] when there is none.
+
+    Among `<claude dir>/cache/model-catalog/*-cc.json` files, the usable one with the
+    highest numeric `fetchedAt` wins. Never raises and never writes to the cache.
+    """
+    claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
+    try:
+        files = sorted((claude_dir / "cache" / "model-catalog").glob("*-cc.json"))
+    except OSError:
+        return []
+    best: tuple[float, list[str]] | None = None
+    for path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        ids = _catalog_file_models(data)
+        if not ids:
+            continue
+        fetched = _catalog_fetched_at(data)
+        if best is None or fetched > best[0]:
+            best = (fetched, ids)
+    return list(best[1]) if best is not None else []
+
+
 def claude_choices() -> list[str]:
-    """Claude model names a worker can run on (headless Claude Code)."""
-    return list(PLANNER_CHOICES)
+    """Claude Code's aliases plus the model ids in its cached `~/.claude` catalog.
+
+    Falls back to `PLANNER_CHOICES` when the catalog cannot be read.
+    """
+    catalog = catalog_models()
+    return [*CLAUDE_ALIASES, *catalog] if catalog else list(PLANNER_CHOICES)
 
 
 def choices(cfg: Config, target: str) -> list[str]:
     """Suggested models for `target`, always including the one in use."""
     if target == PLANNER:
-        out = list(PLANNER_CHOICES)
+        out = claude_choices()
         # The planner can run on opencode too; offer those models whatever the current
         # backend, so the list can switch the planner to opencode.
         out += [name for name in worker_choices(cfg) if name not in out]

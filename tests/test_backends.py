@@ -56,6 +56,7 @@ class BackendTest(unittest.TestCase):
             "FAKE_CLAUDE_ARGS_LOG": str(self.claude_args_log),
             "FAKE_CLAUDE_FAIL": "", "FAKE_CLAUDE_NOREPORT": "",
             "AAAGENT_PROJECT": str(self.project),
+            "CLAUDE_CONFIG_DIR": str(Path(self.tmp.name) / "claude"),
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
         })

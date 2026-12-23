@@ -16,8 +16,8 @@ sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
 from aaagent import models, status  # noqa: E402
-from aaagent.config import (PLANNER_CHOICES, Config, project_config_path,  # noqa: E402
-                            set_toml_value)
+from aaagent.config import (CLAUDE_ALIASES, PLANNER_CHOICES, Config,  # noqa: E402
+                            project_config_path, set_toml_value)
 
 FAKE = ROOT / "tests" / "fake_opencode.py"
 
@@ -84,6 +84,7 @@ class ModelTest(unittest.TestCase):
             "AAAGENT_OPENCODE_BIN": str(FAKE),
             "AAAGENT_USER_CONFIG": str(self.user_config),
             "AAAGENT_PROJECT": str(self.project),
+            "CLAUDE_CONFIG_DIR": str(Path(self.tmp.name) / "claude"),
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
         })
@@ -201,6 +202,140 @@ class ModelTest(unittest.TestCase):
         self.assertTrue(any(line.startswith("error:") for line in printed))
         self.assertIsNone(models.pick_interactive(cfg, models.PLANNER,
                                                   lambda prompt: "99", printed.append))
+
+    # -- Claude Code's cached catalog ----------------------------------------
+
+    def catalog_dir(self) -> Path:
+        return Path(os.environ["CLAUDE_CONFIG_DIR"]) / "cache" / "model-catalog"
+
+    def write_catalog(self, entries, name="account-hash-cc.json", fetched_at=1000) -> Path:
+        self.catalog_dir().mkdir(parents=True, exist_ok=True)
+        data = {"version": 2, "fetchedAt": fetched_at, "staleAt": 1,
+                "catalog": {"surface": "cc", "config": {"id": "cc", "models": entries}}}
+        path = self.catalog_dir() / name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    @staticmethod
+    def entry(mid, **extra) -> dict:
+        return {"id": mid, "name": mid, "section": "main", **extra}
+
+    def test_catalog_models_appear_in_planner_reviewer_and_worker_choices(self):
+        self.write_catalog([self.entry("claude-opus-9-9"), self.entry("claude-sonnet-9-9")])
+        cfg = Config.load(self.project)
+        expected = [*CLAUDE_ALIASES, "claude-opus-9-9", "claude-sonnet-9-9"]
+        self.assertEqual(models.claude_choices(), expected)
+        self.assertEqual(models.choices(cfg, models.PLANNER)[:len(expected)], expected)
+        reviewer = models.choices(cfg, models.REVIEWER)
+        self.assertEqual(reviewer[reviewer.index("opus"):], expected)
+        worker1 = models.choices(cfg, "worker1")
+        self.assertEqual(worker1[worker1.index("opus"):], expected)
+        code, out = self.cli("model", "--list", "planner")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines()[:len(expected)], expected)
+
+    def test_catalog_filters_deprecated_disabled_duplicates_and_bad_ids(self):
+        self.write_catalog([
+            self.entry("claude-opus-9-9"),
+            self.entry("claude-old-1", section="deprecated"),
+            self.entry("claude-off-1", disabled=True),
+            self.entry("claude-off-2", disabled={}),
+            self.entry("claude-on-1", disabled=None),
+            self.entry("claude-on-2", disabled=False),
+            self.entry("claude-opus-9-9"),
+            self.entry(42),
+            self.entry("claude-a/b"),
+            self.entry("claude-a b"),
+            self.entry("-claude-a"),
+            self.entry("claude-"),
+            {"section": "main"},
+            "claude-not-a-dict",
+        ])
+        self.assertEqual(models.catalog_models(),
+                         ["claude-opus-9-9", "claude-on-1", "claude-on-2"])
+
+    def test_catalog_with_highest_fetched_at_wins_regardless_of_name(self):
+        self.write_catalog([self.entry("claude-opus-8-8")], name="a-cc.json", fetched_at=2000)
+        self.write_catalog([self.entry("claude-opus-9-9")], name="z-cc.json", fetched_at=1000)
+        self.assertEqual(models.catalog_models(), ["claude-opus-8-8"])
+
+    def test_missing_non_numeric_or_boolean_fetched_at_counts_as_zero(self):
+        self.write_catalog([self.entry("claude-opus-8-8")], name="a-cc.json", fetched_at=1)
+        for name, bad in (("b-cc.json", None), ("c-cc.json", "99999"),
+                          ("d-cc.json", True), ("e-cc.json", {})):
+            self.write_catalog([self.entry("claude-opus-9-9")], name=name, fetched_at=bad)
+        path = self.catalog_dir() / "f-cc.json"
+        path.write_text(json.dumps({"catalog": {"config": {"models": [
+            self.entry("claude-opus-7-7")]}}}), encoding="utf-8")
+        self.assertEqual(models.catalog_models(), ["claude-opus-8-8"])
+
+    def test_newer_broken_catalog_does_not_hide_an_older_good_one(self):
+        self.write_catalog([self.entry("claude-opus-8-8")], name="a-cc.json", fetched_at=1000)
+        bad = self.write_catalog([self.entry("claude-opus-9-9")], name="z-cc.json",
+                                 fetched_at=9000)
+        bad.write_text("{not json", encoding="utf-8")
+        self.assertEqual(models.catalog_models(), ["claude-opus-8-8"])
+        empty = self.write_catalog([], name="y-cc.json", fetched_at=8000)
+        self.assertEqual(models.catalog_models(), ["claude-opus-8-8"])
+        empty.write_text(json.dumps({"catalog": {"config": {"models": [
+            "claude-not-a-dict"]}}}), encoding="utf-8")
+        self.assertEqual(models.catalog_models(), ["claude-opus-8-8"])
+
+    def test_badges_and_published_files_are_ignored(self):
+        self.write_catalog([self.entry("claude-opus-9-9")])
+        directory = self.catalog_dir()
+        for name in ("account-hash-cc.badges.json", "published-abc.json", "published-floor.json"):
+            (directory / name).write_text(json.dumps({
+                "fetchedAt": 99999,
+                "catalog": {"config": {"models": [self.entry("claude-fake-1-1")]}},
+            }), encoding="utf-8")
+        self.assertEqual(models.catalog_models(), ["claude-opus-9-9"])
+
+    def test_unusable_catalogs_fall_back_to_planner_choices(self):
+        cfg = Config.load(self.project)
+        broken = {
+            "invalid json": "{not json",
+            "not utf-8": b"\xff\xfe",
+            "top level list": "[]",
+            "bad catalog": json.dumps({"catalog": []}),
+            "bad config": json.dumps({"catalog": {"config": "nope"}}),
+            "bad models": json.dumps({"catalog": {"config": {"models": {}}}}),
+            "only non-dict models": json.dumps({"catalog": {"config": {"models": [1, "x"]}}}),
+        }
+        for label, content in broken.items():
+            with self.subTest(label):
+                path = self.write_catalog([self.entry("claude-opus-9-9")])
+                if isinstance(content, bytes):
+                    path.write_bytes(content)
+                else:
+                    path.write_text(content, encoding="utf-8")
+                self.assertEqual(models.catalog_models(), [])
+                self.assertEqual(models.claude_choices(), PLANNER_CHOICES)
+                self.assertEqual(models.choices(cfg, models.PLANNER)[:len(PLANNER_CHOICES)],
+                                 PLANNER_CHOICES)
+                path.unlink()
+        with self.subTest("missing directory"):
+            self.catalog_dir().rmdir()
+            self.assertEqual(models.catalog_models(), [])
+            self.assertEqual(models.claude_choices(), PLANNER_CHOICES)
+
+    def test_home_directory_is_used_when_claude_config_dir_is_unset_or_empty(self):
+        from unittest import mock
+        home = Path(self.tmp.name) / "home"
+        directory = home / ".claude" / "cache" / "model-catalog"
+        directory.mkdir(parents=True)
+        (directory / "acct-cc.json").write_text(json.dumps({
+            "fetchedAt": 1000,
+            "catalog": {"config": {"models": [self.entry("claude-opus-9-9")]}},
+        }), encoding="utf-8")
+        for value in (None, ""):
+            with self.subTest(claude_config_dir=value):
+                if value is None:
+                    os.environ.pop("CLAUDE_CONFIG_DIR", None)
+                else:
+                    os.environ["CLAUDE_CONFIG_DIR"] = value
+                with mock.patch.object(Path, "home", return_value=home):
+                    self.assertEqual(models.catalog_models(), ["claude-opus-9-9"])
 
     # -- one chat and status -------------------------------------------------
 
