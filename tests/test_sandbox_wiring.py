@@ -130,7 +130,7 @@ class RunJobSandboxTest(unittest.TestCase):
         return base
 
     def run_job(self, job: dict, cfg: Config, which="/usr/bin/bwrap",
-                disk_sandbox: str | None = None) -> list[str]:
+                disk_sandbox: str | None = None, macos: bool = False) -> list[str]:
         # run_job reads the sandbox setting from disk; by default that matches `cfg`, and the
         # tests that exercise a change pass what the file says instead.
         self.write_config(disk_sandbox if disk_sandbox is not None else cfg.worker_sandbox)
@@ -141,7 +141,8 @@ class RunJobSandboxTest(unittest.TestCase):
             return _FakeProc(argv)
 
         with mock.patch.object(worker.subprocess, "Popen", side_effect=fake_popen), \
-                mock.patch.object(sandbox.shutil, "which", return_value=which):
+                mock.patch.object(sandbox.shutil, "which", return_value=which), \
+                mock.patch.object(sandbox, "is_macos", return_value=macos):
             worker.run_job(self.project, job, cfg, out=io.StringIO())
         return captured["argv"]
 
@@ -226,12 +227,23 @@ class RunJobSandboxTest(unittest.TestCase):
             self.run_job(job, cfg, which=None)
         self.assertIn("apt-get install bubblewrap", str(caught.exception))
 
+    def test_missing_bwrap_on_macos_explains_linux_only(self):
+        job = self.job()
+        cfg = self.config("on")
+        with self.assertRaises(FileNotFoundError) as caught:
+            self.run_job(job, cfg, which=None, macos=True)
+        message = str(caught.exception)
+        self.assertIn("Linux-only", message)
+        self.assertIn("aaagent sandbox off", message)
+        self.assertNotIn("apt-get", message)
+
     def test_caller_turns_a_missing_bwrap_into_a_job_error(self):
         job = self.job()
         cfg = self.config("on")
         self.write_config("on")
         claimed = self.project / ".aaagent" / "queue" / "worker1" / "job-1.running.json"
-        with mock.patch.object(sandbox.shutil, "which", return_value=None):
+        with mock.patch.object(sandbox, "is_macos", return_value=False), \
+                mock.patch.object(sandbox.shutil, "which", return_value=None):
             result = worker._run_claimed(self.project, cfg, "worker1", job, claimed,
                                          "[worker1]", out=io.StringIO())
         self.assertEqual(result["status"], "error")
@@ -275,7 +287,8 @@ class DoctorSandboxTest(unittest.TestCase):
     def config(self, text: str) -> None:
         project_config_path(self.project).write_text(text)
 
-    def doctor(self, which=None, run_ok=True):
+    def doctor(self, which=None, run_ok=True, macos: bool = False,
+               claude: str | None = None):
         calls: list[list[str]] = []
         paths = {"git": "/usr/bin/git", "opencode": "/fake/opencode", **(which or {})}
 
@@ -304,8 +317,9 @@ class DoctorSandboxTest(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(cli.subprocess, "run", side_effect=fake_run), \
                 mock.patch.object(cli.shutil, "which", side_effect=fake_which), \
-                mock.patch.object(session, "find_claude", return_value=None), \
-                mock.patch.object(cli.backends, "worker_claude", return_value=None), \
+                mock.patch.object(sandbox, "is_macos", return_value=macos), \
+                mock.patch.object(session, "find_claude", return_value=claude), \
+                mock.patch.object(cli.backends, "worker_claude", return_value=claude), \
                 redirect_stdout(out):
             code = cli.cmd_doctor(None)
         return code, out.getvalue(), calls
@@ -360,6 +374,42 @@ class DoctorSandboxTest(unittest.TestCase):
                                           "socat": "/usr/bin/socat"})
         self.assertEqual(code, 0, out)
         self.assertNotIn("socat (Claude Code sandbox)", out)
+
+    def test_macos_missing_bwrap_fails_for_opencode_workers(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n[workers]\nsandbox = "on"\n')
+        code, out, _ = self.doctor(macos=True)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(self.line_with(out, "bwrap (sandbox)").strip().startswith("FAIL"), out)
+        self.assertIn("Linux-only", out)
+        self.assertIn("aaagent sandbox off", out)
+        self.assertNotIn("apt-get", out)
+
+    def test_macos_bwrap_probe_keeps_running_when_present(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n[workers]\nsandbox = "on"\n')
+        code, out, calls = self.doctor(which={"bwrap": "/usr/bin/bwrap"}, macos=True)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.line_with(out, "bwrap can create a sandbox").strip().startswith("ok"),
+                        out)
+        self.assertTrue(any(call[:2] == ["/usr/bin/bwrap", "--ro-bind"] for call in calls))
+
+    def test_macos_claude_only_passes_without_bwrap_or_socat(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n[workers]\nsandbox = "on"\n'
+                    '[workers.worker1]\nmodel = "sonnet"\n')
+        code, out, _ = self.doctor(macos=True, claude="/usr/bin/claude")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.line_with(out, "Claude Code sandbox").strip().startswith("ok"), out)
+        self.assertNotIn("bwrap (sandbox)", out)
+        self.assertNotIn("socat (Claude Code sandbox)", out)
+
+    def test_linux_claude_worker_shows_the_socat_hint(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n[workers]\nsandbox = "on"\n'
+                    '[workers.worker1]\nmodel = "sonnet"\n')
+        code, out, _ = self.doctor(which={"bwrap": "/usr/bin/bwrap"},
+                                   claude="/usr/bin/claude")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(self.line_with(out, "socat (Claude Code sandbox)").strip().startswith("FAIL"),
+                        out)
+        self.assertIn("sudo apt-get install socat", out)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import traceback
 from pathlib import Path
 
 from . import (__version__, attach, backends, branching, dispatch, driver, gitutil, killer, models,
-               session, sessions, status, tasks, tui, worker, worktrees)
+               sandbox, session, sessions, status, tasks, tui, worker, worktrees)
 from .config import (BRANCH_MODES, MAX_REVIEW_ROUNDS, MIN_REVIEW_ROUNDS, ROOT, USER_CONFIG, Config,
                      ConfigError, migrate_legacy_workers, project_config_path, set_toml_value,
                      user_config_path)
@@ -229,7 +229,10 @@ def cmd_sandbox(args) -> int:
         return 0
     print(f"sandbox (workers and reviewer): {cfg.worker_sandbox}")
     if cfg.worker_sandbox == "on" and shutil.which("bwrap") is None:
-        print("  bwrap: not installed (sudo apt-get install bubblewrap socat)")
+        if sandbox.is_macos():
+            print("  bwrap: not installed (" + sandbox.bwrap_install_hint() + ")")
+        else:
+            print("  bwrap: not installed (sudo apt-get install bubblewrap socat)")
     return 0
 
 
@@ -747,6 +750,29 @@ def _run_ok(argv: list[str], timeout: float) -> bool:
         return False
 
 
+def _sandbox_backends(cfg) -> tuple[bool, bool]:
+    """(claude_workers, opencode_workers) among the sandboxed worker/reviewer jobs."""
+    claude_workers = False
+    opencode_workers = False
+    try:
+        if not cfg.reviewer_is_planner:
+            if cfg.reviewer_backend == "claude":
+                claude_workers = True
+            else:
+                opencode_workers = True
+    except ConfigError:
+        pass
+    try:
+        for name in cfg.worker_names():
+            if cfg.worker_backend(name) == "claude":
+                claude_workers = True
+            else:
+                opencode_workers = True
+    except ConfigError:
+        pass
+    return claude_workers, opencode_workers
+
+
 def cmd_doctor(args) -> int:
     root = gitutil.find_project(Path.cwd())
     cfg = Config.load(root)
@@ -844,32 +870,26 @@ def cmd_doctor(args) -> int:
                           f"run: {claude} auth login", optional=not claude_needed)
         good &= login_ok or not claude_needed
     if cfg.worker_sandbox == "on":
-        bwrap = shutil.which("bwrap")
-        good &= _check(bool(bwrap), "bwrap (sandbox)", "sudo apt-get install bubblewrap")
-        if bwrap:
-            good &= _check(
-                _run_ok([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-                         "true"], 10),
-                "bwrap can create a sandbox",
-                "unprivileged user namespaces may be disabled "
-                "(sysctl kernel.unprivileged_userns_clone=1) or blocked by AppArmor")
-        claude_workers = False
-        try:
-            claude_workers = (not cfg.reviewer_is_planner
-                              and cfg.reviewer_backend == "claude")
-        except ConfigError:
-            claude_workers = False
-        if not claude_workers:
-            try:
-                claude_workers = any(cfg.worker_backend(name) == "claude"
-                                     for name in cfg.worker_names())
-            except ConfigError:
-                claude_workers = False
-        if claude_workers:
+        macos = sandbox.is_macos()
+        claude_workers, opencode_workers = _sandbox_backends(cfg)
+        if not macos or opencode_workers:
+            bwrap = shutil.which("bwrap")
+            good &= _check(bool(bwrap), "bwrap (sandbox)", sandbox.bwrap_install_hint())
+            if bwrap:
+                good &= _check(
+                    _run_ok([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                             "true"], 10),
+                    "bwrap can create a sandbox",
+                    "unprivileged user namespaces may be disabled "
+                    "(sysctl kernel.unprivileged_userns_clone=1) or blocked by AppArmor")
+        else:
+            _check(True, "Claude Code sandbox (macOS: no bubblewrap or socat needed)")
+        if claude_workers and not macos:
             good &= _check(bool(shutil.which("socat")), "socat (Claude Code sandbox)",
-                           "sudo apt-get install socat")
+                           sandbox.socat_install_hint())
     has_tmux = bool(shutil.which("tmux"))
-    _check(has_tmux, "tmux (optional: shows workers in side panes)", "sudo apt-get install tmux", optional=True)
+    _check(has_tmux, "tmux (optional: shows workers in side panes)", sandbox.tmux_install_hint(),
+           optional=True)
     print(f"  info  user config: {USER_CONFIG}{'' if USER_CONFIG.is_file() else ' (not created; defaults in use)'}")
     print("all good." if good else "some checks failed.")
     return 0 if good else 1
@@ -982,7 +1002,8 @@ def build_parser() -> argparse.ArgumentParser:
         description=("copy images (PNG, JPEG, GIF, WebP; up to 5 MB) into .aaagent/attachments/ "
                      "and add them to the chat"),
         epilog=("-          read one image from stdin, e.g. "
-                "`xclip -selection clipboard -t image/png -o | aaagent attach -`\n"
+                "Linux: `xclip -selection clipboard -t image/png -o | aaagent attach -`; "
+                "macOS: `screencapture -i shot.png && aaagent attach shot.png`\n"
                 "--name     file name for stdin data (default pasted.png)\n"
                 "--no-send  only print the @-mentions; do not type them into the chat pane"))
     s.add_argument("files", nargs="+", metavar="file", help="an image file, or - for stdin")

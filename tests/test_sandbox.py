@@ -120,6 +120,32 @@ class SandboxCase(unittest.TestCase):
         return path
 
 
+class PlatformHintTest(unittest.TestCase):
+    def test_is_macos_follows_sys_platform(self):
+        with mock.patch.object(sandbox.sys, "platform", "darwin"):
+            self.assertTrue(sandbox.is_macos())
+        with mock.patch.object(sandbox.sys, "platform", "linux"):
+            self.assertFalse(sandbox.is_macos())
+
+    def test_linux_hints_equal_the_apt_get_commands(self):
+        with mock.patch.object(sandbox, "is_macos", return_value=False):
+            self.assertEqual(sandbox.bwrap_install_hint(), "sudo apt-get install bubblewrap")
+            self.assertEqual(sandbox.socat_install_hint(), "sudo apt-get install socat")
+            self.assertEqual(sandbox.tmux_install_hint(), "sudo apt-get install tmux")
+
+    def test_macos_hints_point_at_claude_and_brew(self):
+        with mock.patch.object(sandbox, "is_macos", return_value=True):
+            bwrap = sandbox.bwrap_install_hint()
+            socat = sandbox.socat_install_hint()
+            self.assertIn("Linux-only", bwrap)
+            self.assertIn("aaagent sandbox off", bwrap)
+            self.assertIn("Claude", bwrap)
+            self.assertNotIn("apt-get", bwrap)
+            self.assertNotIn("apt-get", socat)
+            self.assertIn("Claude", socat)
+            self.assertEqual(sandbox.tmux_install_hint(), "brew install tmux")
+
+
 class BwrapArgvTest(SandboxCase):
     def test_shared_tree_base_flags_binds_and_chdir(self):
         cmd = ["opencode", "run", "--", "prompt"]
@@ -160,7 +186,7 @@ class BwrapArgvTest(SandboxCase):
         review = self.task_file("t", "review-1.md")
         report = self.task_file("t", "report-1.md")
         argv = self.bwrap(phase="implement")
-        protected = {str(p) for p in (plan, review)}
+        protected = {str(p.resolve()) for p in (plan, review)}
         ro = [i for i, token in enumerate(argv) if token == "--ro-bind"
               and argv[i + 2] in protected]
         self.assertEqual(len(ro), 2)
@@ -190,12 +216,28 @@ class BwrapArgvTest(SandboxCase):
         self.assertIn(str((self.project / ".env.local").resolve()), targets)
         self.assertNotIn(str((self.project / ".env.example").resolve()), targets)
 
-    def test_missing_bwrap_raises_a_helpful_error(self):
-        with mock.patch.object(sandbox.shutil, "which", return_value=None):
+    def test_missing_bwrap_on_linux_raises_a_helpful_error(self):
+        with mock.patch.object(sandbox, "is_macos", return_value=False), \
+                mock.patch.object(sandbox.shutil, "which", return_value=None):
             with self.assertRaises(FileNotFoundError) as caught:
                 sandbox.bwrap_argv(["true"], project=self.project, workdir=self.project,
                                    task_id="t", phase="implement", cfg=self.cfg)
-        self.assertIn("apt-get install bubblewrap", str(caught.exception))
+        message = str(caught.exception)
+        self.assertIn("bwrap is not installed", message)
+        self.assertIn("sudo apt-get install bubblewrap", message)
+
+    def test_missing_bwrap_on_macos_explains_linux_only(self):
+        with mock.patch.object(sandbox, "is_macos", return_value=True), \
+                mock.patch.object(sandbox.shutil, "which", return_value=None):
+            with self.assertRaises(FileNotFoundError) as caught:
+                sandbox.bwrap_argv(["true"], project=self.project, workdir=self.project,
+                                   task_id="t", phase="implement", cfg=self.cfg)
+        message = str(caught.exception)
+        self.assertIn("bwrap is not installed", message)
+        self.assertIn("Linux-only", message)
+        self.assertIn("aaagent sandbox off", message)
+        self.assertIn("Claude", message)
+        self.assertNotIn("apt-get", message)
 
     @unittest.skipUnless(bwrap_usable(),
                          "bwrap is missing or cannot create a sandbox here (e.g. inside one)")

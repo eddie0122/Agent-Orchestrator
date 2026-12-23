@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
-from aaagent import cli, session  # noqa: E402
+from aaagent import cli, sandbox, session  # noqa: E402
 from aaagent.config import project_config_path  # noqa: E402
 
 DS = "opencode-go/deepseek-v4.1-flash"
@@ -70,7 +70,8 @@ class DoctorTest(unittest.TestCase):
 
     def doctor(self, help_text: str = HELP, version: str = "opencode v2.2.7",
                claude: str | None = None, raise_for: str | None = None,
-               raise_exc: BaseException | None = None) -> tuple[int, str, list[list[str]]]:
+               raise_exc: BaseException | None = None,
+               macos: bool = False) -> tuple[int, str, list[list[str]]]:
         calls: list[list[str]] = []
 
         def fake_run(argv, *args, **kwargs):
@@ -101,6 +102,7 @@ class DoctorTest(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(cli.subprocess, "run", side_effect=fake_run), \
                 mock.patch.object(cli.shutil, "which", side_effect=fake_which), \
+                mock.patch.object(sandbox, "is_macos", return_value=macos), \
                 mock.patch.object(session, "find_claude", return_value=claude), \
                 mock.patch.object(cli.backends, "worker_claude", return_value=claude), \
                 redirect_stdout(out):
@@ -172,6 +174,33 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertTrue(self.line_with(out, "worker worker1").strip().startswith("FAIL"), out)
         self.assertIn("some checks failed.", out)
+
+    def test_tmux_hint_on_linux_is_apt_get(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n')
+        code, out, _ = self.doctor(macos=False)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.line_with(out, "tmux (optional").strip().startswith("warn"), out)
+        self.assertIn("sudo apt-get install tmux", out)
+
+    def test_tmux_hint_on_macos_is_brew(self):
+        self.config(f'[orchestrator]\nmodel = "{DS}"\n')
+        code, out, _ = self.doctor(macos=True)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.line_with(out, "tmux (optional").strip().startswith("warn"), out)
+        self.assertIn("brew install tmux", out)
+        self.assertNotIn("apt-get", out)
+
+
+class AttachHelpTest(unittest.TestCase):
+    def test_attach_help_shows_linux_and_macos_examples(self):
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as caught:
+            cli.build_parser().parse_args(["attach", "--help"])
+        self.assertEqual(caught.exception.code, 0)
+        text = out.getvalue()
+        self.assertIn("xclip", text)
+        self.assertIn("screencapture", text)
+        self.assertIn("aaagent attach shot.png", text)
 
 
 if __name__ == "__main__":

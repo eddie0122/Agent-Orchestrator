@@ -9,6 +9,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+from . import sandbox
 from .config import (PLANNER_CHOICES, PLANNER_THINKING, PLANNER_MODEL_ALIASES, REVIEWER,
                      BACKENDS, WORKER_THINKING_FALLBACK, MIN_REVIEW_ROUNDS, MAX_REVIEW_ROUNDS,
                      Config, file_worker_names, infer_backend, project_config_path, seed_workers,
@@ -304,8 +305,12 @@ def set_sandbox(project: Path, project_scope: bool, value) -> list[str]:
         notes.append(f"note: {project_config_path(project)} overrides this; "
                      "use --project to change it there")
     if mode == "on" and shutil.which("bwrap") is None:
-        notes.append("warning: bwrap is not installed, so sandboxed jobs will fail: "
-                     "sudo apt-get install bubblewrap socat")
+        if sandbox.is_macos():
+            notes.append("warning: bwrap is not installed, so sandboxed opencode jobs will "
+                         "fail: " + sandbox.bwrap_install_hint())
+        else:
+            notes.append("warning: bwrap is not installed, so sandboxed jobs will fail: "
+                         "sudo apt-get install bubblewrap socat")
     notes.append("applies from each worker's and the reviewer's next job")
     return notes
 

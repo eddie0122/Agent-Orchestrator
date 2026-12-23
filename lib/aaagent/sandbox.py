@@ -7,6 +7,9 @@ except the commit job in one of two sandboxes. Opencode jobs run under bubblewra
 plus the task's plan/review files are masked read-only or with `/dev/null`. Claude Code
 jobs get the equivalent `sandbox` settings dict from `claude_sandbox`.
 
+bubblewrap is Linux-only; on macOS only Claude jobs can be sandboxed (Claude Code's own
+sandbox).
+
 The functions here are pure: they build a command line or a dict and call neither the
 worker nor the dispatch layer, so importing this module creates no import cycle.
 """
@@ -16,12 +19,40 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from . import gitutil
 
 # Where opencode keeps the data it must be able to write while it runs.
 OPENCODE_DATA = ("~/.local/share/opencode", "~/.local/state/opencode", "~/.cache/opencode")
+
+
+def is_macos() -> bool:
+    """Whether this process runs on macOS."""
+    return sys.platform == "darwin"
+
+
+def bwrap_install_hint() -> str:
+    """How to get bubblewrap on this platform (or what to do instead on macOS)."""
+    if is_macos():
+        return ("bubblewrap is Linux-only; on macOS use Claude workers "
+                "(Claude Code's own sandbox) or turn the sandbox off: aaagent sandbox off")
+    return "sudo apt-get install bubblewrap"
+
+
+def socat_install_hint() -> str:
+    """How to get socat on this platform (not needed on macOS)."""
+    if is_macos():
+        return "not needed on macOS: Claude Code uses its own sandbox"
+    return "sudo apt-get install socat"
+
+
+def tmux_install_hint() -> str:
+    """How to get tmux on this platform."""
+    if is_macos():
+        return "brew install tmux"
+    return "sudo apt-get install tmux"
 
 
 def git_common_dir(workdir: Path) -> Path | None:
@@ -157,7 +188,7 @@ def bwrap_argv(cmd: list[str], *, project: Path, workdir: Path, task_id: str,
     if bwrap is None:
         raise FileNotFoundError(
             "[workers] sandbox = on, but bwrap is not installed "
-            "(sudo apt-get install bubblewrap)")
+            f"({bwrap_install_hint()})")
     argv = [bwrap, "--die-with-parent",
             "--ro-bind", "/", "/",
             "--dev", "/dev",

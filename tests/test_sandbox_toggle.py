@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
-from aaagent import cli, models, status, tui  # noqa: E402
+from aaagent import cli, models, sandbox, status, tui  # noqa: E402
 from aaagent.config import (Config, project_config_path, set_toml_value,  # noqa: E402
                             user_config_path)
 from aaagent.tasks import FlowError  # noqa: E402
@@ -84,10 +84,23 @@ class SandboxToggleTest(unittest.TestCase):
                       "use --project to change it there", notes)
         self.assertEqual(Config.load(self.project).worker_sandbox, "off")
 
-    def test_turning_on_without_bwrap_warns(self):
-        with mock.patch.object(models.shutil, "which", return_value=None):
+    def test_turning_on_without_bwrap_warns_on_linux(self):
+        with mock.patch.object(sandbox, "is_macos", return_value=False), \
+                mock.patch.object(models.shutil, "which", return_value=None):
             notes = models.set_sandbox(self.project, False, "on")
-        self.assertIn("warning: bwrap is not installed", "\n".join(notes))
+        warning = next(note for note in notes if note.startswith("warning:"))
+        self.assertEqual(warning, "warning: bwrap is not installed, so sandboxed jobs will fail: "
+                                  "sudo apt-get install bubblewrap socat")
+
+    def test_turning_on_without_bwrap_warns_on_macos(self):
+        with mock.patch.object(sandbox, "is_macos", return_value=True), \
+                mock.patch.object(models.shutil, "which", return_value=None):
+            notes = models.set_sandbox(self.project, False, "on")
+        warning = next(note for note in notes if note.startswith("warning:"))
+        self.assertIn("warning: bwrap is not installed", warning)
+        self.assertIn("Linux-only", warning)
+        self.assertIn("aaagent sandbox off", warning)
+        self.assertNotIn("apt-get", warning)
 
     def test_turning_off_does_not_warn_about_bwrap(self):
         with mock.patch.object(models.shutil, "which", return_value=None):
@@ -111,6 +124,7 @@ class SandboxToggleTest(unittest.TestCase):
             code, out, _ = self.run_cli("sandbox", "--json")
         self.assertEqual(code, 0)
         data = json.loads(out)
+        self.assertEqual(set(data), {"mode", "bwrap", "socat"})
         self.assertEqual(data["mode"], "off")
         self.assertTrue(data["bwrap"])
         self.assertTrue(data["socat"])
@@ -128,6 +142,26 @@ class SandboxToggleTest(unittest.TestCase):
         code, out, _ = self.run_cli("sandbox")
         self.assertEqual(code, 0)
         self.assertIn("sandbox (workers and reviewer): on", out)
+
+    def test_cli_text_shows_the_missing_bwrap_hint_on_linux(self):
+        set_toml_value(user_config_path(), "workers", "sandbox", "on")
+        with mock.patch.object(sandbox, "is_macos", return_value=False), \
+                mock.patch.object(cli.shutil, "which", return_value=None):
+            code, out, _ = self.run_cli("sandbox")
+        self.assertEqual(code, 0)
+        self.assertIn("  bwrap: not installed (sudo apt-get install bubblewrap socat)",
+                      out.splitlines())
+
+    def test_cli_text_shows_the_missing_bwrap_hint_on_macos(self):
+        set_toml_value(user_config_path(), "workers", "sandbox", "on")
+        with mock.patch.object(sandbox, "is_macos", return_value=True), \
+                mock.patch.object(cli.shutil, "which", return_value=None):
+            code, out, _ = self.run_cli("sandbox")
+        self.assertEqual(code, 0)
+        self.assertIn("bwrap: not installed", out)
+        self.assertIn("Linux-only", out)
+        self.assertIn("aaagent sandbox off", out)
+        self.assertNotIn("apt-get", out)
 
     # -- status and the dashboard ---------------------------------------------
 

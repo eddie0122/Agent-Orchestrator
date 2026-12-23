@@ -27,7 +27,10 @@ review_agent = "aaagent-reviewer"
 # [workers] but covers the reviewer too). "on" = opencode jobs run inside
 # bubblewrap (writes only to the task's folder, its git dir and the dirs below; .env files hidden;
 # network stays on) and Claude jobs get Claude Code's sandbox (same files; Bash network only to
-# sandbox_allowed_domains). Needs `sudo apt-get install bubblewrap socat`; check with `aaagent doctor`.
+# sandbox_allowed_domains). On Linux, bubblewrap needs `sudo apt-get install bubblewrap socat`
+# (socat for Claude jobs); check with `aaagent doctor`. On macOS bubblewrap is Linux-only:
+# opencode jobs fail unless the sandbox is off (`aaagent sandbox off`), while Claude jobs use
+# Claude Code's own sandbox and need no extra packages.
 sandbox = "off"
 sandbox_writable = ["~/.cache", "~/.npm"]   # extra writable dirs (caches your tests need)
 sandbox_hide = [".env", ".env.*"]           # project files sandboxed jobs cannot read (.env.example stays)
