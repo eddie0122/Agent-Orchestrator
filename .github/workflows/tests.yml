@@ -1,0 +1,99 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unix:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.11", "3.13"]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Configure git
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+      - name: Python tests
+        run: python -m unittest discover -s tests -q
+      - name: Node tests
+        run: node --test vscode/test/*.test.js
+      - name: Build VSCode extension
+        run: python vscode/build_vsix.py
+
+  windows:
+    name: windows-latest / Python ${{ matrix.python-version }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Configure git
+        shell: bash
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+      - name: Python tests
+        shell: bash
+        run: PYTHONPATH=tests python -m unittest -v test_compat test_windows_runtime test_windows_install test_windows_smoke
+      - name: Node CLI tests
+        shell: bash
+        run: node --test vscode/test/cli.test.js
+      - name: Build VSCode extension
+        shell: bash
+        run: python vscode/build_vsix.py
+      - name: Smoke test aaagent in a fresh repository
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $smoke = Join-Path $env:RUNNER_TEMP 'aaagent-smoke'
+          if (Test-Path -LiteralPath $smoke) { Remove-Item -LiteralPath $smoke -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $smoke | Out-Null
+          $script = Join-Path $env:GITHUB_WORKSPACE 'bin\aaagent'
+          $python = (Get-Command python).Source
+          Push-Location $smoke
+          try {
+            git init -q
+            if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
+            foreach ($cmdArgs in @(@('version'), @('new', 'smoke'), @('status'), @('stop'))) {
+              & $python -X utf8 $script @cmdArgs
+              if ($LASTEXITCODE -ne 0) {
+                throw "aaagent $($cmdArgs -join ' ') failed with exit code $LASTEXITCODE"
+              }
+            }
+          } finally {
+            Pop-Location
+          }

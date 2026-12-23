@@ -75,6 +75,7 @@ The planner is Claude Opus by default and can run on an opencode model ([opencod
 ## Requirements
 
 - Linux with bash, or macOS with zsh or bash (tmux is installed with apt on Linux, or with Homebrew on macOS when available)
+- Windows 10/11 with Python 3.11+ and Git for Windows (Git Bash is needed for Claude Code's hooks); there are no tmux panes and no OS sandbox on native Windows, so workers run in the background
 - Python 3.11+
 - git and curl
 - a Claude subscription for the planner (Claude Code login) and an OpenCode Go subscription for the workers (opencode login)
@@ -117,6 +118,35 @@ The installer is safe to re-run. Run `./install.sh --no-tmux` to skip installing
 It also cleans up an install from before the rename (the `aa` command, `aa-*` agents, `~/.config/auto-agent/`).
 
 `./uninstall.sh` removes the links and the VSCode extension (including from the macOS app bundle's `code` CLI). It leaves your config and logins alone.
+
+### Windows
+
+On Windows 10/11, install Python 3.11+ and Git for Windows (https://git-scm.com/download/win — Git Bash is required because Claude Code runs its hooks through it), then in PowerShell:
+
+```powershell
+git clone https://github.com/eddie0122/Agent-Orchestrator.git
+cd Agent-Orchestrator
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Add `-NoVscode` to skip the VSCode extension: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -NoVscode`. Open a new terminal and check with `aaagent doctor`. The script checks Python 3.11+ and git, installs Claude Code if it is missing, copies the opencode worker agents into `%USERPROFILE%\.config\opencode\agents\`, writes `%USERPROFILE%\.local\bin\aaagent.cmd` (which calls `python -X utf8 <repo>\bin\aaagent`), adds that folder to the user PATH, builds and installs the VSCode extension, and runs `aaagent doctor`. Keep the checkout folder: `aaagent.cmd` points into it.
+
+opencode is installed separately (the script only prints how to install it):
+
+```powershell
+npm install -g @opencode/cli
+opencode auth login
+```
+
+To update, run `git pull` in the checkout and run `powershell -ExecutionPolicy Bypass -File .\install.ps1` again. `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1` removes the launcher, the copied agents and the VSCode extension; it leaves your config (`%USERPROFILE%\.config\aaagent`), the user PATH entry and your logins alone.
+
+### Notes for Windows
+
+- No tmux: workers run in the background. Follow them in the VSCode sidebar, with `aaagent logs -f <worker>`, or run `aaagent ui` in a second terminal after `python -m pip install windows-curses`.
+- No OS sandbox on native Windows, for opencode jobs or for Claude jobs (Claude Code's sandbox needs macOS, Linux or WSL2), so leave `[workers] sandbox = "off"`, or use WSL2 when you need the sandbox.
+- `[parallel] links` creates symlinks, which need Developer Mode on Windows; without it a warning is printed and the link is skipped.
+- WSL works as Linux: install there with `./install.sh`.
+- Native Windows support is new: it is covered by automated tests (see Development) but has had no daily use yet; please report bugs.
 
 ### Update
 
@@ -723,8 +753,10 @@ timeout_minutes = 0               # 0 = the [integration] timeout
 
 ```bash
 python3 -m unittest discover -s tests -q   # fake opencode, claude and gh; no quota spent
-node --test vscode/test/                   # extension logic + activate() against a stub vscode
+node --test vscode/test/*.test.js          # extension logic + activate() against a stub vscode
 python3 vscode/build_vsix.py               # → vscode/dist/local.aaagent-<version>.vsix
 ```
 
 `AAAGENT_POLL_SECONDS` shortens the daemon and dispatch polling interval and is meant for tests. The same test commands run on Linux and macOS. On macOS, aaagent also finds `opencode` and `claude` in common install locations (`~/.opencode/bin`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`) when launched from an editor with a minimal PATH.
+
+GitHub Actions runs the tests in `.github/workflows/tests.yml` on Linux, macOS and Windows (Python 3.11 and 3.13). Linux and macOS run the full Python suite, all Node tests and the extension build; Windows runs `test_compat`, `test_windows_runtime`, `test_windows_install`, `test_windows_smoke`, `node --test vscode/test/cli.test.js`, the extension build and a CLI smoke test, because many Python tests start fake tools as shebang scripts, which Windows cannot execute.
