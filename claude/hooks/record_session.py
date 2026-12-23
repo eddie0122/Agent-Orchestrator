@@ -15,7 +15,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 
-KEEP = ("session_id", "transcript_path", "at")
+try:
+    from aaagent import compat
+except Exception:  # noqa: BLE001 - a bookkeeping hook must never break the chat
+    compat = None
+
+KEEP = ("session_id", "transcript_path", "at", "backend")
+
+
+def _replace(src, dst) -> None:
+    """`os.replace`, retried on Windows where another process may hold the file open."""
+    if compat is not None and hasattr(compat, "replace"):
+        compat.replace(src, dst)
+    else:
+        os.replace(src, dst)
 
 
 def record_chat(agent_dir: Path, event: dict, session_id: str) -> None:
@@ -30,10 +43,12 @@ def record_chat(agent_dir: Path, event: dict, session_id: str) -> None:
 
     previous = old.get("previous")
     if old.get("session_id") and old["session_id"] != session_id:
-        # Only a chat that was really used (it has a transcript) is worth going back to.
+        # Keep a chat that was really used: a Claude chat with a transcript, or an
+        # opencode/Antigravity chat (which has no transcript).
         transcript = old.get("transcript_path")
-        if transcript and Path(transcript).is_file():
-            previous = {k: old.get(k) for k in KEEP}
+        if (old.get("backend") in ("opencode", "antigravity")
+                or (transcript and Path(transcript).is_file())):
+            previous = {k: old.get(k) for k in KEEP if k in old}
     record = {
         "session_id": session_id,
         "transcript_path": event.get("transcript_path"),
@@ -43,7 +58,7 @@ def record_chat(agent_dir: Path, event: dict, session_id: str) -> None:
     tmp = target.with_name(f"chat.json.{os.getpid()}.tmp")
     try:
         tmp.write_text(json.dumps(record, indent=2) + "\n")
-        tmp.replace(target)
+        _replace(tmp, target)
     except OSError:
         pass
 

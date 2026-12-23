@@ -81,7 +81,11 @@ def orchestrator_prompt(cfg: Config, project: Path | None = None) -> str:
 
 
 def _hook(name: str) -> str:
-    return f"{shlex.quote(sys.executable)} {shlex.quote(str(HOOKS / name))}"
+    python, path = str(sys.executable), str(HOOKS / name)
+    if compat.is_windows():
+        # Claude Code runs hooks through Git Bash, which wants POSIX paths and quoting.
+        python, path = python.replace("\\", "/"), path.replace("\\", "/")
+    return f"{shlex.quote(python)} {shlex.quote(path)}"
 
 
 def _denied_git(project: Path) -> list[str]:
@@ -191,7 +195,7 @@ def _write_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(text)
-    os.replace(tmp, path)
+    compat.replace(tmp, path)
 
 
 def opencode_chat_config(cfg: Config, model: str | None = None) -> dict:
@@ -213,20 +217,41 @@ def new_opencode_session_id() -> str:
     return "ses_aaagent" + time.strftime("%Y%m%d%H%M%S") + "_" + secrets.token_hex(3)
 
 
-def opencode_command(project: Path, cfg: Config, first_prompt: str | None,
-                     session_id: str, model: str | None = None) -> list[str]:
+def opencode_env(project: Path, cfg: Config, model: str | None = None) -> dict[str, str]:
+    """The environment variables the opencode chat needs: its config dir and override content."""
     directory = write_opencode_chat_config(project, cfg, model)
     # A project's own opencode.json can set `default_agent` too, which wins over
     # OPENCODE_CONFIG_DIR. OPENCODE_CONFIG_CONTENT is applied last, so our agent wins while
     # the project's other settings (MCP servers etc.) still load.
     content = json.dumps(opencode_chat_config(cfg, model), separators=(",", ":"))
-    cmd = ["env", f"PWD={project}", f"OPENCODE_CONFIG_DIR={directory}",
-           f"OPENCODE_CONFIG_CONTENT={content}",
-           cfg.opencode_bin, "--standalone", "-s", session_id]
+    return {"PWD": str(project), "OPENCODE_CONFIG_DIR": str(directory),
+            "OPENCODE_CONFIG_CONTENT": content}
+
+
+def opencode_command(project: Path, cfg: Config, first_prompt: str | None,
+                     session_id: str, model: str | None = None) -> list[str]:
+    env = opencode_env(project, cfg, model)
+    cmd: list[str] = []
+    if not compat.is_windows():
+        cmd = ["env", *(f"{key}={value}" for key, value in env.items())]
+    cmd += [cfg.opencode_bin, "--standalone", "-s", session_id]
     if first_prompt:
         cmd += ["--prompt", first_prompt]
     cmd.append(str(project))
     return cmd
+
+
+def chat_env(project: Path, cfg: Config, env: dict, model: str | None = None) -> dict:
+    """The chat's environment: `env`, plus what the backend needs on Windows."""
+    out = dict(env)
+    if not compat.is_windows():
+        return out
+    backend = infer_backend(model or cfg.planner_model)
+    if backend == "opencode":
+        out.update(opencode_env(project, cfg, model))
+    elif backend == "claude":
+        out["CLAUDE_CODE_USE_POWERSHELL_TOOL"] = "0"
+    return out
 
 
 # -- Antigravity chats --------------------------------------------------------
@@ -390,6 +415,9 @@ def chat_command(project: Path, cfg: Config, first_prompt: str | None,
     binary = shutil.which(cfg.opencode_bin) or (
         cfg.opencode_bin if Path(cfg.opencode_bin).is_file() else None)
     if not binary:
+        if compat.is_windows():
+            raise RuntimeError("opencode not found; run npm install -g @opencode/cli "
+                               "or set workers.opencode_bin")
         raise RuntimeError("opencode not found; run install.sh or set workers.opencode_bin")
     session_id = resume_id or new_opencode_session_id()
     record_chat(project, session_id, first_prompt, "opencode")
@@ -510,6 +538,24 @@ def init_project(project: Path, cfg: Config) -> None:
         gitutil.ensure_excluded(project)
 
 
+def _run_chat(project: Path, cmd: list[str], env: dict) -> int:
+    """Run the chat in this terminal; on Windows record its pid for `aaagent kill`."""
+    if not compat.is_windows():
+        return subprocess.call(cmd, cwd=project, env=env)
+    pid_file = project / ".aaagent" / "chat.pid"
+    pid = str(os.getpid())
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    pid_file.write_text(pid)
+    try:
+        return subprocess.call(compat.resolve_argv(cmd), cwd=project, env=env)
+    finally:
+        try:
+            if pid_file.read_text().strip() == pid:
+                pid_file.unlink()
+        except OSError:
+            pass
+
+
 def launch(start: Path, first_prompt: str | None = None, use_tmux: bool = True,
            manage_workers: bool = True, resume: bool = False, model: str | None = None,
            session_ref: str | None = None) -> int:
@@ -527,7 +573,7 @@ def launch(start: Path, first_prompt: str | None = None, use_tmux: bool = True,
     cfg = Config.load(project)
     init_project(project, cfg)
     backend = infer_backend(model or cfg.planner_model)
-    env = session_env(project)
+    env = chat_env(project, cfg, session_env(project), model)
     resume_id = last_chat(project, backend) if resume else None
     if session_ref:
         match = sessions.find(project, session_ref)
@@ -543,7 +589,8 @@ def launch(start: Path, first_prompt: str | None = None, use_tmux: bool = True,
         cmd = chat_command(project, cfg, first_prompt, resume_id, model)
     except RuntimeError as exc:
         if backend == "claude":
-            print("Claude Code CLI not found. Run install.sh, or set orchestrator.claude_bin in "
+            install = "install.ps1" if compat.is_windows() else "install.sh"
+            print(f"Claude Code CLI not found. Run {install}, or set orchestrator.claude_bin in "
                   "~/.config/aaagent/config.toml.")
         else:
             print(str(exc))
@@ -551,7 +598,7 @@ def launch(start: Path, first_prompt: str | None = None, use_tmux: bool = True,
     names = cfg.worker_names()
 
     if not manage_workers:
-        return subprocess.call(cmd, cwd=project, env=env)
+        return _run_chat(project, cmd, env)
 
     if use_tmux and shutil.which("tmux"):
         return _launch_tmux(project, cmd, names, env)
@@ -561,7 +608,7 @@ def launch(start: Path, first_prompt: str | None = None, use_tmux: bool = True,
     print(f"Workers running in the background ({', '.join(names)}). "
           f"Follow tasks and workers from another terminal with `aaagent ui`.")
     try:
-        return subprocess.call(cmd, cwd=project, env=env)
+        return _run_chat(project, cmd, env)
     finally:
         # Closing the chat must not kill a worker in the middle of a job.
         _stopped, left = worker.stop_idle(project, [*names, REVIEWER])
@@ -671,7 +718,7 @@ def restart_pending_chat(project: Path, delay: float = 1.0) -> bool:
     """Start a fresh chat when `aaagent pr` left `.aaagent/new-chat-pending.json` behind.
 
     Runs detached from the chat's Stop hook, a moment after the final reply, so the reply is
-    on screen before the pane is replaced. The marker is claimed with `os.replace` first, so
+    on screen before the pane is replaced. The marker is claimed with `compat.replace` first, so
     two stops that race start at most one new chat. True when a new chat was started.
     """
     if delay > 0:
@@ -679,7 +726,7 @@ def restart_pending_chat(project: Path, delay: float = 1.0) -> bool:
     pending = project / ".aaagent" / "new-chat-pending.json"
     claimed = pending.with_name(f"new-chat-claimed.{os.getpid()}.json")
     try:
-        os.replace(pending, claimed)    # another restart may have claimed it first
+        compat.replace(pending, claimed)    # another restart may have claimed it first
     except OSError:
         return False
     try:

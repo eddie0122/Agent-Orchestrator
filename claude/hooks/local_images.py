@@ -21,6 +21,22 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+
+try:
+    from aaagent import compat
+except Exception:  # noqa: BLE001 - a prompt hook must never fail because of an import
+    compat = None
+
+
+def _replace(src, dst) -> None:
+    """`os.replace`, retried on Windows where another process may hold the file open."""
+    if compat is not None and hasattr(compat, "replace"):
+        compat.replace(src, dst)
+    else:
+        os.replace(src, dst)
+
+
 EXTENSIONS = ("png", "jpg", "jpeg", "gif", "webp")
 IMAGE_END = re.compile(r"\.(?:" + "|".join(EXTENSIONS) + r")$", re.IGNORECASE)
 # Claude Code kills this hook after 30 s (`lib/aaagent/session.py`), so every fetch of one
@@ -132,7 +148,7 @@ def _write_json(path: Path, value: dict) -> None:
     """Atomic, so the extension never reads a half-written file."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(value))
-    os.replace(tmp, path)
+    _replace(tmp, path)
 
 
 def _fetch_timeout() -> float:

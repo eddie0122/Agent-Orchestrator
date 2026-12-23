@@ -8,7 +8,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-from . import backends, branching, gitutil, tasks, worker, worktrees
+from . import backends, branching, compat, gitutil, tasks, worker, worktrees
 from .config import REVIEWER, ROOT, Config
 from .tasks import FlowError, Step, Task
 
@@ -787,7 +787,7 @@ def _finalize(project: Path, task: Task, cfg: Config, job: dict, result: dict) -
 
     res_file = worker.result_path(project, job["id"])
     if res_file.is_file():
-        res_file.replace(task.logs / f"{job['id']}.result.json")
+        compat.replace(res_file, task.logs / f"{job['id']}.result.json")
 
     workdir = worktrees.workdir(project, task)
     if str(workdir) != str(project) and phase in ("implement", "fix", "review"):
@@ -810,7 +810,7 @@ def _finalize(project: Path, task: Task, cfg: Config, job: dict, result: dict) -
 
     if error:
         if phase == "review" and task.review(rnd).is_file():
-            task.review(rnd).replace(task.path / f"review-{rnd}.invalid.md")
+            compat.replace(task.review(rnd), task.path / f"review-{rnd}.invalid.md")
         task.log_event(f"{phase} round {rnd} failed", worker=who, error=error)
         print(f"✗ {phase} round {rnd} by {who} failed after {mins:.1f} min: {error}")
         print(f"  log: {task.rel(Path(job['log']))}")

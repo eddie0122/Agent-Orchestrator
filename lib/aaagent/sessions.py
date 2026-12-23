@@ -20,6 +20,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import compat
+
 MAX_SESSIONS = 100
 TITLE_WIDTH = 80
 PREFIX_MIN = 4
@@ -86,7 +88,7 @@ def _write(project: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
-    os.replace(tmp, path)
+    compat.replace(tmp, path)
 
 
 def _entry(data: dict, session_id: str) -> dict | None:
@@ -311,7 +313,7 @@ def _write_chat(project: Path, record: dict) -> None:
     path = _chat_file(project)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(record, indent=2) + "\n")
-    os.replace(tmp, path)
+    compat.replace(tmp, path)
 
 
 def _forget_chat(project: Path, session_id: str) -> None:

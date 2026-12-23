@@ -11,7 +11,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from . import backends, sandbox
+from . import backends, compat, sandbox
 from .config import (ANTIGRAVITY_PREFIX, CLAUDE_ALIASES, PLANNER_CHOICES, PLANNER_THINKING,
                      PLANNER_MODEL_ALIASES, REVIEWER, BACKENDS, WORKER_THINKING_FALLBACK,
                      MIN_REVIEW_ROUNDS, MAX_REVIEW_ROUNDS, Config, file_worker_names,
@@ -49,8 +49,8 @@ def current(cfg: Config, target: str) -> str:
 def worker_choices(cfg: Config) -> list[str]:
     """Model ids from `opencode models`; empty when opencode cannot be asked."""
     try:
-        proc = subprocess.run([cfg.opencode_bin, "models"], capture_output=True, text=True,
-                              timeout=60)
+        proc = subprocess.run(compat.resolve_argv([cfg.opencode_bin, "models"]),
+                              capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return []
     if proc.returncode != 0:
@@ -67,7 +67,8 @@ def antigravity_choices(cfg: Config) -> list[str]:
     if not agy:
         return []
     try:
-        proc = subprocess.run([agy, "models"], capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(compat.resolve_argv([agy, "models"]),
+                              capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return []
     if proc.returncode != 0:
@@ -429,13 +430,18 @@ def set_sandbox(project: Path, project_scope: bool, value) -> list[str]:
     if Config.load(project).worker_sandbox != mode:
         notes.append(f"note: {project_config_path(project)} overrides this; "
                      "use --project to change it there")
-    if mode == "on" and shutil.which("bwrap") is None:
-        if sandbox.is_macos():
-            notes.append("warning: bwrap is not installed, so sandboxed opencode jobs will "
-                         "fail: " + sandbox.bwrap_install_hint())
-        else:
-            notes.append("warning: bwrap is not installed, so sandboxed jobs will fail: "
-                         "sudo apt-get install bubblewrap socat")
+    if mode == "on":
+        if compat.is_windows():
+            notes.append("warning: [workers] sandbox = on, but no OS sandbox is available on "
+                         "native Windows, so sandboxed jobs will fail: run `aaagent sandbox off` "
+                         "or use WSL2")
+        elif shutil.which("bwrap") is None:
+            if sandbox.is_macos():
+                notes.append("warning: bwrap is not installed, so sandboxed opencode jobs will "
+                             "fail: " + sandbox.bwrap_install_hint())
+            else:
+                notes.append("warning: bwrap is not installed, so sandboxed jobs will fail: "
+                             "sudo apt-get install bubblewrap socat")
     notes.append("applies from each worker's and the reviewer's next job")
     return notes
 
@@ -459,7 +465,7 @@ def worker_thinking_choices(cfg: Config, model: str) -> list[str]:
     """
     fallback = list(WORKER_THINKING_FALLBACK)
     try:
-        proc = subprocess.run([cfg.opencode_bin, "api", "GET", "/api/model"],
+        proc = subprocess.run(compat.resolve_argv([cfg.opencode_bin, "api", "GET", "/api/model"]),
                               capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return fallback

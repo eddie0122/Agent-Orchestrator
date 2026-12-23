@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import importlib.util
 import json
+import ntpath
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 import traceback
 from pathlib import Path
 
-from . import (__version__, attach, backends, branching, dispatch, driver, gitutil, killer, models,
-               sandbox, session, sessions, status, tasks, tui, worker, worktrees)
+from . import (__version__, attach, backends, branching, compat, dispatch, driver, gitutil, killer,
+               models, sandbox, session, sessions, status, tasks, tui, worker, worktrees)
 from .config import (BRANCH_MODES, MAX_REVIEW_ROUNDS, MIN_REVIEW_ROUNDS, ROOT, USER_CONFIG, Config,
                      ConfigError, migrate_legacy_workers, project_config_path, set_toml_value,
                      user_config_path)
@@ -619,10 +622,48 @@ def cmd_logs(args) -> int:
             print(f"no log for {args.worker} yet; it has not run in this project.")
             return 1
     if args.follow:
+        if compat.is_windows():
+            return _follow_log(log, args.lines)
         return subprocess.call(["tail", "-n", str(args.lines), "-f", str(log)])
     lines = log.read_text(errors="replace").splitlines()
     print("\n".join(lines[-args.lines:]))
     return 0
+
+
+def _follow_log(log: Path, lines: int, out=None) -> int:
+    """`tail -n N -f` in Python (Windows has no tail); returns 0 on Ctrl-C."""
+    out = out if out is not None else sys.stdout
+    try:
+        with log.open("rb") as handle:
+            raw = handle.read()
+            text = raw.decode("utf-8", errors="replace")
+            if lines > 0:
+                tail = text.splitlines()[-lines:]
+                if tail:
+                    out.write("\n".join(tail) + "\n")
+                    out.flush()
+            pos = handle.tell()
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            while True:
+                time.sleep(0.5)
+                try:
+                    size = log.stat().st_size
+                except OSError:
+                    continue
+                if size < pos:
+                    handle.seek(0)
+                    pos = 0
+                    decoder.reset()
+                handle.seek(pos)
+                chunk = handle.read()
+                if chunk:
+                    pos += len(chunk)
+                    appended = decoder.decode(chunk)
+                    if appended:
+                        out.write(appended)
+                        out.flush()
+    except KeyboardInterrupt:
+        return 0
 
 
 def _busy_label(project: Path, name: str) -> str:
@@ -740,8 +781,8 @@ def _opencode_version(text: str) -> tuple[int, int, int] | None:
 def _run_quiet(argv: list[str], timeout: float) -> str:
     """stdout of a short opencode probe, or "" when it times out or cannot run."""
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                              stdin=subprocess.DEVNULL).stdout or ""
+        return subprocess.run(compat.resolve_argv(argv), capture_output=True, text=True,
+                              timeout=timeout, stdin=subprocess.DEVNULL).stdout or ""
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
@@ -749,10 +790,32 @@ def _run_quiet(argv: list[str], timeout: float) -> str:
 def _run_ok(argv: list[str], timeout: float) -> bool:
     """Whether a short probe exits 0; False when it times out or cannot run."""
     try:
-        return subprocess.run(argv, capture_output=True, timeout=timeout,
+        return subprocess.run(compat.resolve_argv(argv), capture_output=True, timeout=timeout,
                               stdin=subprocess.DEVNULL).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def _git_bash() -> str | None:
+    """Git Bash for Claude Code hooks: CLAUDE_CODE_GIT_BASH_PATH or <git root>/bin/bash.exe."""
+    env_path = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
+    if env_path and Path(env_path).is_file():
+        return env_path
+    git = shutil.which("git")
+    if not git:
+        return None
+    # git is `<git root>\cmd\git.exe` or `<git root>\bin\git.exe`.
+    root = ntpath.dirname(ntpath.dirname(git.replace("/", "\\")))
+    bash = ntpath.join(root, "bin", "bash.exe").replace("\\", "/")
+    return bash if Path(bash).is_file() else None
+
+
+def _has_curses() -> bool:
+    try:
+        import curses  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def _sandbox_backends(cfg) -> tuple[bool, bool]:
@@ -788,7 +851,9 @@ def cmd_doctor(args) -> int:
     good &= _check(bool(shutil.which("git")), "git")
     opencode_planner = cfg.planner_backend == "opencode"
     oc = shutil.which(cfg.opencode_bin) or (cfg.opencode_bin if Path(cfg.opencode_bin).is_file() else None)
-    install_hint = "install: curl -fsSL https://opencode.ai/install | bash"
+    install_hint = ("install: npm install -g @opencode/cli" if compat.is_windows()
+                    else "install: curl -fsSL https://opencode.ai/install | bash")
+    install_script = "install.ps1" if compat.is_windows() else "install.sh"
     if opencode_planner:
         good &= _check(bool(oc), "opencode (needed by the planner chat)", install_hint)
     else:
@@ -870,7 +935,8 @@ def cmd_doctor(args) -> int:
     if oc:
         agents_dir = Path.home() / ".config" / "opencode" / "agents"
         for agent in (cfg.implement_agent, cfg.commit_agent, cfg.review_agent):
-            good &= _check((agents_dir / f"{agent}.md").is_file(), f"opencode agent {agent}", "re-run install.sh")
+            good &= _check((agents_dir / f"{agent}.md").is_file(), f"opencode agent {agent}",
+                           f"re-run {install_script}")
     claude_needed = cfg.planner_backend == "claude"
     if not claude_needed:
         try:
@@ -882,40 +948,57 @@ def cmd_doctor(args) -> int:
             claude_needed = any(cfg.worker_backend(name) == "claude" for name in cfg.worker_names())
         except ConfigError:
             claude_needed = False
+    if compat.is_windows():
+        bash = _git_bash()
+        label = "Git Bash (Claude Code hooks)" + (f" ({bash})" if bash else "")
+        bash_ok = _check(bool(bash), label, "install Git for Windows",
+                         optional=not claude_needed)
+        good &= bash_ok or not claude_needed
     claude = session.find_claude(cfg)
-    claude_ok = _check(bool(claude), f"claude CLI ({claude or 'not found'})", "re-run install.sh",
-                       optional=not claude_needed)
+    claude_ok = _check(bool(claude), f"claude CLI ({claude or 'not found'})",
+                       f"re-run {install_script}", optional=not claude_needed)
     good &= claude_ok or not claude_needed
     if claude:
         try:
-            st = json.loads(subprocess.run([claude, "auth", "status"], capture_output=True,
-                                           text=True, timeout=30).stdout or "{}")
+            st = json.loads(subprocess.run(compat.resolve_argv([claude, "auth", "status"]),
+                                           capture_output=True, text=True, timeout=30).stdout
+                            or "{}")
         except (json.JSONDecodeError, subprocess.TimeoutExpired):
             st = {}
         login_ok = _check(bool(st.get("loggedIn")), f"claude logged in ({st.get('authMethod', '?')})",
                           f"run: {claude} auth login", optional=not claude_needed)
         good &= login_ok or not claude_needed
     if cfg.worker_sandbox == "on":
-        macos = sandbox.is_macos()
-        claude_workers, opencode_workers = _sandbox_backends(cfg)
-        if not macos or opencode_workers:
-            bwrap = shutil.which("bwrap")
-            good &= _check(bool(bwrap), "bwrap (sandbox)", sandbox.bwrap_install_hint())
-            if bwrap:
-                good &= _check(
-                    _run_ok([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-                             "true"], 10),
-                    "bwrap can create a sandbox",
-                    "unprivileged user namespaces may be disabled "
-                    "(sysctl kernel.unprivileged_userns_clone=1) or blocked by AppArmor")
+        if compat.is_windows():
+            good &= _check(False, "OS sandbox (workers and reviewer)",
+                           "no OS sandbox is available on native Windows; run "
+                           "`aaagent sandbox off` or use WSL2")
         else:
-            _check(True, "Claude Code sandbox (macOS: no bubblewrap or socat needed)")
-        if claude_workers and not macos:
-            good &= _check(bool(shutil.which("socat")), "socat (Claude Code sandbox)",
-                           sandbox.socat_install_hint())
-    has_tmux = bool(shutil.which("tmux"))
-    _check(has_tmux, "tmux (optional: shows workers in side panes)", sandbox.tmux_install_hint(),
-           optional=True)
+            macos = sandbox.is_macos()
+            claude_workers, opencode_workers = _sandbox_backends(cfg)
+            if not macos or opencode_workers:
+                bwrap = shutil.which("bwrap")
+                good &= _check(bool(bwrap), "bwrap (sandbox)", sandbox.bwrap_install_hint())
+                if bwrap:
+                    good &= _check(
+                        _run_ok([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+                                 "true"], 10),
+                        "bwrap can create a sandbox",
+                        "unprivileged user namespaces may be disabled "
+                        "(sysctl kernel.unprivileged_userns_clone=1) or blocked by AppArmor")
+            else:
+                _check(True, "Claude Code sandbox (macOS: no bubblewrap or socat needed)")
+            if claude_workers and not macos:
+                good &= _check(bool(shutil.which("socat")), "socat (Claude Code sandbox)",
+                               sandbox.socat_install_hint())
+    if compat.is_windows():
+        print("  info  tmux is not available on Windows: workers run in the background")
+        _check(_has_curses(), "curses (dashboard)", "python -m pip install windows-curses",
+               optional=True)
+    else:
+        has_tmux = bool(shutil.which("tmux"))
+        _check(has_tmux, "tmux (optional: shows workers in side panes)",
+               sandbox.tmux_install_hint(), optional=True)
     print(f"  info  user config: {USER_CONFIG}{'' if USER_CONFIG.is_file() else ' (not created; defaults in use)'}")
     print("all good." if good else "some checks failed.")
     return 0 if good else 1
