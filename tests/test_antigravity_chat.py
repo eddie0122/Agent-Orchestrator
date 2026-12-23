@@ -150,7 +150,7 @@ class AntigravityChatTest(unittest.TestCase):
         self.assertIn("mainAgent: true", front)
         self.assertIn("subagent: false", front)
         self.assertIn("hooks: [hooks.json]", front)
-        self.assertNotIn("tools:", front)
+        self.assertIn("tools: [read_file, write_file, edit_file, run_command, search_web]", front)
         self.assertIn("aaagent: you are the orchestrator", body)
         self.assertIn("## Running on Antigravity", body)
         self.assertIn("aaagent dispatch <task> --timeout 100", body)
@@ -167,6 +167,8 @@ class AntigravityChatTest(unittest.TestCase):
         entry = hooks["aaagent"]
         pre = entry["PreToolUse"][0]
         self.assertEqual(pre["matcher"], "write_file|edit_file|run_command")
+        for tool in pre["matcher"].split("|"):
+            self.assertIn(tool, session.ANTIGRAVITY_TOOLS)
         self.assertEqual(pre["hooks"][0]["timeout"], 10)
         for event in ("SessionStart", "PreInvocation", "Stop"):
             self.assertEqual(len(entry[event]), 1)

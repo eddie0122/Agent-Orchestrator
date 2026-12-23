@@ -256,6 +256,10 @@ def chat_env(project: Path, cfg: Config, env: dict, model: str | None = None) ->
 
 # -- Antigravity chats --------------------------------------------------------
 
+# agy gives a custom agent without `tools:` no edit or command tools.
+ANTIGRAVITY_TOOLS = ("read_file", "write_file", "edit_file", "run_command", "search_web")
+
+
 def gemini_dir() -> Path:
     """The Gemini user config dir where agy reads custom agents from."""
     override = os.environ.get("AAAGENT_GEMINI_DIR")
@@ -285,6 +289,7 @@ def write_antigravity_agent(project: Path, cfg: Config) -> Path:
         "description: aaagent orchestrator (plans and reviews; workers implement)",
         "mainAgent: true",
         "subagent: false",
+        f"tools: [{', '.join(ANTIGRAVITY_TOOLS)}]",
         "hooks: [hooks.json]",
         "---",
         "",
