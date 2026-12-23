@@ -70,7 +70,7 @@ you ──chat──► Opus (Claude Code, Pro subscription): the planner
 
 The loop runs in a detached background driver; `aaagent dispatch` in the chat only follows it (see Background work). Without a reviewer model the planner writes each review itself and dispatches every round (see Who reviews).
 
-The planner is Claude Opus by default and can run on an opencode model instead (see [opencode as the planner](#opencode-as-the-planner)).
+The planner is Claude Opus by default and can run on an opencode model ([opencode as the planner](#opencode-as-the-planner)) or a Google Antigravity model ([Antigravity as the planner](#antigravity-as-the-planner)) instead.
 
 ## Requirements
 
@@ -79,6 +79,7 @@ The planner is Claude Opus by default and can run on an opencode model instead (
 - git and curl
 - a Claude subscription for the planner (Claude Code login) and an OpenCode Go subscription for the workers (opencode login)
 - optional: VS Code (local or Remote-SSH)
+- optional: Google Antigravity CLI (`agy`) for Antigravity workers, reviewer or planner: https://antigravity.google/docs/cli/, then `agy login`
 - optional: `gh` (GitHub CLI, logged in) for pull requests
 - optional: `bubblewrap` + `socat` for the sandbox on Linux with opencode jobs; on macOS bubblewrap is Linux-only, so use Claude workers or leave the sandbox off (Claude jobs use Claude Code's own sandbox)
 
@@ -391,6 +392,17 @@ Claude workers use the same Claude subscription and usage limit as the chat. `wo
 
 The Claude names offered in the pickers are the aliases (`opus`, `sonnet`, `haiku`, `fable`) plus the models in Claude Code's own cached catalog (`~/.claude/cache/model-catalog`, or `$CLAUDE_CONFIG_DIR/cache/model-catalog`), so new models show up after Claude Code refreshes it; without a readable cache a built-in list is used. Any other model name can still be typed.
 
+### Antigravity (Gemini) models
+
+A worker, the reviewer or the planner runs on Google Antigravity when its model id is `antigravity/<slug>` (a bare `gemini-…` id also selects this backend). Run `agy models` to see the slugs, then set a worker or the reviewer like any other model:
+
+```bash
+aaagent model worker1 antigravity/gemini-4-neon-high
+aaagent reviewer antigravity/gemini-4-neon-high
+```
+
+`[workers] agy_bin` points aaagent at the `agy` binary; empty means auto-detect (PATH and common install locations). A thinking level is passed as `agy --effort`, and usage counts against your Antigravity plan. aaagent only runs the official `agy` command: it never reads, copies or reuses your Antigravity login.
+
 ### Who reviews
 
 By default the planner reviews every round itself: you run `aaagent dispatch` for the implement/fix round, read the report, write `review-N.md`, and dispatch again. Give the reviewer its own model and one dispatch does the whole loop by itself:
@@ -399,12 +411,13 @@ By default the planner reviews every round itself: you run `aaagent dispatch` fo
 [reviewer]
 model = "sonnet"          # a Claude model name runs on headless Claude Code
 # model = "opencode-go/glm-5.3-flash"   # an opencode id (provider/model) runs on opencode
-# thinking = "high"       # claude --effort, or the opencode model variant
+# model = "antigravity/gemini-4-neon-high"   # an Antigravity (Gemini) model runs on agy
+# thinking = "high"       # claude --effort, agy --effort, or the opencode model variant
 # parallel = 2            # reviews at the same time (1–8), useful with parallel tasks
 # model = "planner"       # the default: the chat (the planner) reviews each round itself
 ```
 
-The reviewer is a role of its own, with its own model, thinking level, queue, daemon and log (`.aaagent/workers/reviewer.log`, `aaagent logs reviewer`) — never one of the worker slots. Like a worker, it runs on headless Claude Code when its model is a Claude name and on opencode when the id has a slash.
+The reviewer is a role of its own, with its own model, thinking level, queue, daemon and log (`.aaagent/workers/reviewer.log`, `aaagent logs reviewer`) — never one of the worker slots. Like a worker, it runs on headless Claude Code when its model is a Claude name, on opencode when the id is `provider/model`, and on Antigravity when it is `antigravity/<slug>` or `gemini-…`.
 
 `aaagent reviewer sonnet` sets it (add `--project` to write this project's config only), `aaagent reviewer opencode-go/glm-5.3-flash --thinking high` sets model and level, `aaagent reviewer worker2` copies worker2's model and thinking into `[reviewer]` (a snapshot: changing worker2 later does not change the reviewer), `aaagent reviewer planner` gives the job back to the chat, and `aaagent reviewer` shows the current one. `aaagent model reviewer <model>` and `aaagent thinking reviewer <level>` work too. In the dashboard press `v`, in VSCode run **Change Reviewer…** in the Reviewer view (a typed model id sets it directly). An old `[flow] reviewer = "<worker>"` is still honoured until you set the reviewer again, which clears that key in the written file.
 
@@ -483,6 +496,14 @@ Sessions work the same: aaagent picks the opencode session id itself (`ses_aaage
 opencode's shell tool has no background mode, so the chat dispatches with `aaagent dispatch <task> --timeout 100` and keeps following with `aaagent wait <task> --timeout 100`. `--timeout N` stops following after N seconds with exit code 124; the background driver keeps running. After `aaagent pr` in `pr-auto` mode an opencode chat restarts too: a detached watcher (`lib/aaagent/chat_idle.py`) polls `opencode session export` until the reply has finished, then hands over to the same restart step as Claude's Stop hook; it gives up after 30 minutes and drops the request, logging to `.aaagent/workers/chat-restart.log`.
 
 `[orchestrator] thinking`, `claude_bin` and `extra_args` are Claude Code only, and an opencode chat has no question dialog (the planner asks in plain text). Images work through the read tool (see Images). In VS Code, **Apply to Current Chat** after a planner model change is offered only when both the old and the new model run on Claude Code.
+
+### Antigravity as the planner
+
+Set `aaagent model planner antigravity/<slug>` (or `[orchestrator] model` in Configuration) to run the planner chat on Google Antigravity; `agy models` lists the slugs. The chat opens `agy` interactively in the same place the Claude chat opens (a tmux pane, a plain terminal, or the VS Code chat terminal). If `[orchestrator] thinking` is set, it is passed as `agy --effort`.
+
+aaagent writes a per-project custom agent to `~/.gemini/config/agents/aaagent-<project>-<hash>/` (`agent.md` and `hooks.json`) instead of inside the project: custom agents inside a project require workspace trust. A PreToolUse hook and `--settings` permission rules keep the planner's edits inside `.aaagent/` and deny the git commands that workers need to run themselves. The chat is recorded in `.aaagent/chat.json` and `.aaagent/sessions.json` with `backend: "antigravity"`, and `aaagent -c` or `aaagent --session <id>` resumes the Antigravity conversation; `aaagent sessions delete` only forgets the aaagent session and keeps the Antigravity conversation. Removing that generated agent folder is safe while no Antigravity chat for this project is open — the next chat writes it again.
+
+This integration was built from Google's `agy` documentation and tested against a stand-in for `agy`, so report problems with a real `agy` version.
 
 ### Sessions
 
@@ -640,14 +661,15 @@ Put overrides in `~/.config/aaagent/config.toml`, or in `<project>/.aaagent/conf
 
 ```toml
 [orchestrator]
-model = "opus"                    # a Claude model name runs on Claude Code, an opencode id (provider/model) on opencode
+model = "opus"                    # a Claude model name runs on Claude Code, an opencode id (provider/model) on opencode, antigravity/<slug> or gemini-… on Antigravity
 claude_bin = ""                   # Claude Code only: path to the claude binary; empty = auto-detect (PATH and common install locations, including Homebrew on macOS)
-thinking = "high"                 # Claude Code only, claude --effort: low, medium, high, xhigh or max; empty = the default
+thinking = "high"                 # Claude Code (claude --effort) and Antigravity (agy --effort): low, medium, high, xhigh or max; empty = the default
 extra_args = []                   # Claude Code only: any other claude arguments (an --effort here wins over `thinking`)
 
 [workers]
 opencode_bin = ""                 # path to opencode; empty = auto-detect (PATH and common install locations, including Homebrew on macOS)
 claude_bin = ""                   # path to claude for Claude workers; empty = the chat's
+agy_bin = ""                      # path to agy for Antigravity workers and reviewer; empty = auto-detect
 sandbox = "off"                   # "on" = an OS sandbox for worker and reviewer jobs (opencode: bubblewrap, Linux-only; Claude: Claude Code's own sandbox)
 sandbox_writable = ["~/.cache", "~/.npm"]   # extra dirs a sandboxed worker may write
 sandbox_hide = [".env", ".env.*"]           # project files a sandboxed worker cannot read (.env.example stays)
@@ -661,8 +683,8 @@ thinking = "high"                 # opencode model variant, e.g. low | high | ma
 model = "opencode-go/kimi-k3"
 
 [reviewer]
-model = "planner"                 # or a Claude model name / opencode id for a reviewer job
-thinking = ""                     # claude --effort or the opencode variant; empty = default
+model = "planner"                 # or a Claude model name, opencode id or antigravity/<slug> for a reviewer job
+thinking = ""                     # claude --effort, agy --effort or the opencode variant; empty = default
 parallel = 1                      # reviews at the same time (1–8); raise it for parallel tasks
 
 [flow]

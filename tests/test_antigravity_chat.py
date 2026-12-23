@@ -213,6 +213,28 @@ class AntigravityChatTest(unittest.TestCase):
         self.assertNotIn(f"write_file({self.project.resolve()})", deny,
                          "never deny a parent of .aaagent")
 
+    def test_settings_symlink_rules(self):
+        # A self-referential symlink resolves to a folder containing .aaagent: denying the
+        # resolved path (which wins over allow) would stop the planner from writing plans.
+        (self.project / "self").symlink_to(".")
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "data.txt").write_text("x")
+        (self.project / "out").symlink_to(outside)
+        (self.project / "up").symlink_to("..")
+        (self.project / "agent-link").symlink_to(".aaagent")
+        (self.project / "tasks-link").symlink_to(".aaagent/tasks")
+        deny = session.antigravity_chat_settings(self.project)["permissions"]["deny"]
+        root = self.project.resolve()
+        self.assertIn(f"write_file({root / 'self'})", deny)
+        self.assertIn(f"write_file({root / 'out'})", deny)
+        self.assertIn(f"write_file({outside.resolve()})", deny)
+        # No second rule for .aaagent, the project root, inside .aaagent, or a parent.
+        self.assertEqual(deny.count(f"write_file({root})"), 0)
+        self.assertEqual(deny.count(f"write_file({root / '.aaagent'})"), 0)
+        self.assertEqual(deny.count(f"write_file({(root / '.aaagent' / 'tasks').resolve()})"), 0)
+        self.assertEqual(deny.count(f"write_file({root.parent})"), 0)
+
     def test_no_git_mode_denies_git_init(self):
         self.config('[git]\nbranch_mode = "none"\n' + project_config_path(self.project).read_text())
         s = session.antigravity_chat_settings(self.project)
@@ -309,8 +331,12 @@ class AntigravityChatTest(unittest.TestCase):
     def test_guard_broken_input_fails_closed(self):
         for text in ("not json", "[]", "{}"):
             decision = self.hook("guard", text)
-            expected = "deny" if text != "{}" else "allow"
-            self.assertEqual(decision["decision"], expected, text)
+            self.assertEqual(decision["decision"], "deny", text)
+            self.assertIn("guard failed", decision["reason"], text)
+        for call in (None, [], "run_command", 42, {"name": "run_command"}):
+            decision = self.hook("guard", {"toolCall": call})
+            self.assertEqual(decision["decision"], "deny", repr(call))
+            self.assertIn("guard failed", decision["reason"])
         for args in ({}, {"Path": ""}, None):
             decision = self.hook("guard", {"toolCall": {"name": "write_file", "args": args}})
             self.assertEqual(decision["decision"], "deny")
@@ -329,11 +355,21 @@ class AntigravityChatTest(unittest.TestCase):
                      "git --no-pager reset --hard", "git status && git commit -m x",
                      'git commit -m "fix: reset the form"', "cd /x; git rebase main",
                      "echo hi | git stash", "(git checkout main)",
-                     "git status\ngit clean -fd", "$(git switch main)"):
+                     "git status\ngit clean -fd", "$(git switch main)",
+                     "FOO=1 git push", "A=1 B=2 git commit -m x",
+                     "/usr/bin/git push", "C:\\git\\git.exe push", "git.exe reset --hard",
+                     "env A=1 git push", "env A=1 command git push",
+                     "command git push", "exec git push", "nohup git push",
+                     "time git push", "sudo git push", "then git push",
+                     "do git push", "else git push", "{ git push", "! git push",
+                     "if true; then git stash; fi", "git status && then git push",
+                     "env FOO=1 command /usr/bin/git.exe reset --hard"):
             self.assertEqual(decision(line)["decision"], "deny", line)
         for line in ("git status", "git diff --stat", "git log --grep push",
                      'echo "git push"', "aaagent dispatch 001-x --timeout 100",
-                     "aaagent wait 001-x --timeout 100"):
+                     "aaagent wait 001-x --timeout 100",
+                     "FOO=1 git status", "/usr/bin/git log --grep push",
+                     'echo "then git push"', "env A=1 git diff"):
             self.assertEqual(decision(line)["decision"], "allow", line)
         self.assertEqual(decision("git init")["decision"], "allow")
         no_git = '[git]\nbranch_mode = "none"\n' + project_config_path(self.project).read_text()

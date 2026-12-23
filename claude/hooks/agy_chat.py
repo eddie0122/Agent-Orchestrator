@@ -19,6 +19,12 @@ sys.path.insert(0, str(HOOKS.parents[1] / "lib"))
 
 DENY_GUARD = "aaagent: edit and command guard failed; blocked for safety"
 SEGMENT_SPLIT = re.compile(r"[;&|(\n]")
+# Leading words that do not change which program runs, so `env A=1 git push` and
+# `/usr/bin/git push` cannot slip past the git deny rules.
+PREFIX_WORDS = frozenset({"env", "command", "exec", "nohup", "time", "sudo",
+                          "then", "do", "else", "{", "!"})
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+GIT_BIN = re.compile(r"^(?:.*[/\\])?git(?:\.exe)?$", re.IGNORECASE)
 
 
 def _deny(reason: str) -> dict:
@@ -34,6 +40,22 @@ def _resolve(path: Path, cwd: Path) -> Path:
         return path
 
 
+def _git_line(segment: str) -> str | None:
+    """Reduce a shell segment to a leading `git …` command, ignoring wrappers."""
+    part = segment.strip().rstrip(")").strip()
+    while part:
+        words = part.split(None, 1)
+        word = words[0]
+        rest = words[1].strip() if len(words) > 1 else ""
+        if ASSIGNMENT.match(word) or word in PREFIX_WORDS:
+            part = rest
+            continue
+        if GIT_BIN.match(word):
+            return "git" + (f" {rest}" if rest else "")
+        return None
+    return None
+
+
 def _forbidden_git(line: str, project: Path) -> str | None:
     """The first denied git subcommand in any shell segment of `line`."""
     from aaagent import session
@@ -43,8 +65,8 @@ def _forbidden_git(line: str, project: Path) -> str | None:
                  _antigravity_git_subcommand_regex(pattern.split()[1].rstrip("*")))
                 for pattern in session._denied_git(project)]
     for segment in SEGMENT_SPLIT.split(line):
-        part = segment.strip().rstrip(")").strip()
-        if not part:
+        part = _git_line(segment)
+        if part is None:
             continue
         for verb, pattern in patterns:
             if re.fullmatch(pattern, part):
@@ -55,7 +77,7 @@ def _forbidden_git(line: str, project: Path) -> str | None:
 def _guard(event: dict, project: Path) -> dict:
     tool_call = event.get("toolCall")
     if not isinstance(tool_call, dict):
-        return {"decision": "allow"}
+        return _deny(DENY_GUARD)
     name = tool_call.get("name")
     args = tool_call.get("args")
     if not isinstance(args, dict):

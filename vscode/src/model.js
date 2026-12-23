@@ -259,7 +259,20 @@ function fileItem(task, file) {
 function plannerItem(planner) {
   const p = planner || {};
   const name = p.model || "planner";
-  const opencode = p.backend ? p.backend === "opencode" : String(p.model || "").includes("/");
+  const model = String(p.model || "");
+  const backend = p.backend || (model.startsWith("antigravity/") || model.startsWith("gemini-")
+    ? "antigravity" : model.includes("/") ? "opencode" : "claude");
+  if (backend === "antigravity") {
+    return {
+      id: "planner",
+      label: name,
+      description: `antigravity${p.thinking ? ` · ${p.thinking}` : ""}`,
+      tooltip: `Planner (the chat): ${name}\nruns on: Antigravity\nthinking: ${p.thinking || "default"}`,
+      icon: { id: "sparkle" },
+      contextValue: "planner",
+    };
+  }
+  const opencode = p.backend ? p.backend === "opencode" : model.includes("/");
   if (opencode) {
     return {
       id: "planner",
@@ -369,7 +382,7 @@ function reviewerItem(data) {
       id: "reviewer",
       label: "Planner (the chat)",
       description: "reviews each round in the chat",
-      tooltip: "The planner reviews each round itself.\nChange Reviewer… picks a Claude or opencode model instead.",
+      tooltip: "The planner reviews each round itself.\nChange Reviewer… picks a Claude, opencode or Antigravity model instead.",
       icon: { id: "comment-discussion" },
       contextValue: "reviewer.planner",
     };

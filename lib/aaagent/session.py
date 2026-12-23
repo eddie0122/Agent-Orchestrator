@@ -296,9 +296,22 @@ def antigravity_chat_settings(project: Path) -> dict:
     except OSError:
         entries = []
     # A second safety net, since hooks fail open: deny every existing top-level entry
-    # except .aaagent, never a parent of .aaagent.
-    deny += [f"write_file({entry.resolve()})" for entry in entries
-             if entry.name != gitutil.AGENT_DIR]
+    # except .aaagent. A symlink may also resolve elsewhere, so deny that target too
+    # unless it is .aaagent, the project itself, inside .aaagent, or a parent of it.
+    agent_dir = root / gitutil.AGENT_DIR
+    for entry in entries:
+        if entry.name == gitutil.AGENT_DIR:
+            continue
+        link = root / entry.name
+        deny.append(f"write_file({link})")
+        try:
+            resolved = entry.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if (resolved == link or resolved == agent_dir or agent_dir in resolved.parents
+                or resolved == root or resolved in root.parents):
+            continue
+        deny.append(f"write_file({resolved})")
     return {"permissions": {"allow": allow, "deny": deny}, "enableTerminalSandbox": False}
 
 

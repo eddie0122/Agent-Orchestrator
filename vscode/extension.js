@@ -380,7 +380,7 @@ function activate(context) {
     let chosen;
     if (choice.typed) {
       const answer = await vscode.window.showInputBox({
-        prompt: target === "planner" ? "Model name" : "Model name (opencode id like opencode-go/kimi-k3, or a Claude model like sonnet)",
+        prompt: target === "planner" ? "Model name" : "Model name (opencode id like opencode-go/kimi-k3, Claude model like sonnet, or Antigravity id like antigravity/gemini-4-neon-high)",
         value: current,
         ignoreFocusOut: true,
       });
@@ -472,7 +472,7 @@ function activate(context) {
     let chosen;
     if (choice.typed) {
       const answer = await vscode.window.showInputBox({
-        prompt: "Reviewer model: a Claude model like sonnet, or an opencode id like opencode-go/glm-5.3-flash",
+        prompt: "Reviewer model: a Claude model like sonnet, an opencode id like opencode-go/glm-5.3-flash, or an Antigravity id like antigravity/gemini-4-neon-high",
         value: current === "planner" ? "" : current,
         ignoreFocusOut: true,
       });

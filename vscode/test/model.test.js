@@ -178,6 +178,30 @@ test("plannerItem shows the chat's model, backend and thinking level", () => {
   assert.strictEqual(model.plannerItem(undefined).label, "planner");
 });
 
+test("plannerItem shows Antigravity with and without a backend field", () => {
+  assert.deepStrictEqual(model.plannerItem({ model: "antigravity/gemini-4-neon-high",
+    thinking: "high", backend: "antigravity" }), {
+    id: "planner",
+    label: "antigravity/gemini-4-neon-high",
+    description: "antigravity · high",
+    tooltip: "Planner (the chat): antigravity/gemini-4-neon-high\nruns on: Antigravity\nthinking: high",
+    icon: { id: "sparkle" },
+    contextValue: "planner",
+  });
+  // Old status data without a backend infers it from the model id.
+  for (const id of ["antigravity/gemini-4-neon-high", "gemini-4-neon-high"]) {
+    const item = model.plannerItem({ model: id });
+    assert.strictEqual(item.description, "antigravity");
+    assert.strictEqual(item.tooltip,
+      `Planner (the chat): ${id}\nruns on: Antigravity\nthinking: default`);
+  }
+  const bare = model.plannerItem({ model: "gemini-4-neon-high", thinking: "low" });
+  assert.strictEqual(bare.description, "antigravity · low");
+  assert.match(bare.tooltip, /thinking: low$/);
+  assert.strictEqual(model.plannerItem({ model: "opus", backend: "antigravity" }).description,
+    "antigravity");
+});
+
 test("gitItem shows the branch mode and the checked-out branch", () => {
   const current = model.gitItem({ mode: "current", branch: "main", batch: null, last_pr: null });
   assert.strictEqual(current.id, "git");

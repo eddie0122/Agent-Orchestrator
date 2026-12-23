@@ -2,7 +2,7 @@
   "name": "aaagent",
   "publisher": "local",
   "displayName": "aaagent",
-  "description": "Chat with Claude as the planner; a reviewer (the planner or any model) checks each round, and opencode or Claude workers implement and commit.",
+  "description": "Chat with Claude or Antigravity as the planner; a reviewer (the planner or any model) checks each round, and opencode, Claude or Antigravity workers implement and commit.",
   "version": "0.5.0",
   "license": "UNLICENSED",
   "private": true,
