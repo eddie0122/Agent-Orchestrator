@@ -182,7 +182,7 @@ def title_from_transcript(path: str | Path | None) -> str:
 
 
 def _fill_title(entry: dict) -> None:
-    if entry.get("title"):
+    if entry.get("title") or entry.get("backend") == "antigravity":
         return
     title = title_from_transcript(entry.get("transcript_path"))
     if title:
@@ -248,15 +248,18 @@ def list_sessions(project: Path, limit: int | None = None) -> list[dict]:
         session_id = entry["id"]
         transcript = entry.get("transcript_path")
         backend = entry.get("backend") or "claude"
-        # An opencode chat has no Claude transcript; the session itself is enough.
-        available = True if backend == "opencode" else bool(transcript and Path(transcript).is_file())
+        # An opencode or Antigravity chat has no Claude transcript; the session itself is enough.
+        available = True if backend in ("opencode", "antigravity") else bool(
+            transcript and Path(transcript).is_file())
         title = entry.get("title") or ""
-        if not title and available and transcript:
+        if not title and available and transcript and backend != "antigravity":
             # Recorded before titles existed: the conversation itself knows its first prompt.
             title = title_from_transcript(transcript)
+        short = (session_id[len("agy:"):][:8] if session_id.startswith("agy:")
+                 else session_id[:8])
         out.append({
             "id": session_id,
-            "short": session_id[:8],
+            "short": short,
             "title": title,
             "started": entry.get("started"),
             "last_active": entry.get("last_active"),
@@ -282,6 +285,9 @@ def lookup(project: Path, ref: str) -> dict:
     if len(ref) < PREFIX_MIN:
         raise tasks.FlowError(f"no session matches '{ref}'; see aaagent sessions")
     matches = [s for s in known if s["id"].startswith(ref)]
+    if not matches and not ref.startswith("agy:"):
+        # An Antigravity id can be given without its `agy:` prefix.
+        matches = [s for s in known if s["id"].startswith("agy:" + ref)]
     if not matches:
         raise tasks.FlowError(f"no session matches '{ref}'; see aaagent sessions")
     if len(matches) > 1:
@@ -363,8 +369,8 @@ def delete(project: Path, ref: str, keep_conversation: bool = False, force: bool
         data["current"] = None
     _write(project, data)
     _forget_chat(project, session_id)
-    # An opencode chat has no Claude transcript to remove.
-    if keep_conversation or match.get("backend") == "opencode":
+    # An opencode or Antigravity chat has no Claude transcript to remove.
+    if keep_conversation or match.get("backend") in ("opencode", "antigravity"):
         match["conversation_deleted"] = False
     else:
         match["conversation_deleted"] = _delete_conversation(

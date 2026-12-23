@@ -362,6 +362,11 @@ def planner_summary(p: dict) -> str:
         backend = "opencode" if "/" in text else "claude"
     if backend == "opencode":
         return f"{text} · opencode"
+    if backend == "antigravity":
+        text += " · antigravity"
+        if p.get("thinking"):
+            text += f" · {p['thinking']}"
+        return text
     if p.get("thinking"):
         text += f" · {p['thinking']}"
     return text

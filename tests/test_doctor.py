@@ -71,7 +71,7 @@ class DoctorTest(unittest.TestCase):
     def doctor(self, help_text: str = HELP, version: str = "opencode v2.2.7",
                claude: str | None = None, raise_for: str | None = None,
                raise_exc: BaseException | None = None,
-               macos: bool = False) -> tuple[int, str, list[list[str]]]:
+               macos: bool = False, agy: str | None = None) -> tuple[int, str, list[list[str]]]:
         calls: list[list[str]] = []
 
         def fake_run(argv, *args, **kwargs):
@@ -80,7 +80,10 @@ class DoctorTest(unittest.TestCase):
             if raise_for is not None and raise_for in argv:
                 raise raise_exc or subprocess.TimeoutExpired(argv, 30)
             stdout = ""
-            if "auth" in argv and "list" in argv:
+            if agy and argv[:1] == [agy]:
+                if argv[1:] == ["models"]:
+                    stdout = "gemini-4-neon-high Gemini Neon (High)\n"
+            elif "auth" in argv and "list" in argv:
                 stdout = "OpenCode Go\n"
             elif "auth" in argv and "status" in argv:
                 stdout = json.dumps({"loggedIn": True})
@@ -123,6 +126,18 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("all good.", out)
         self.assertTrue(any("--help" in call for call in calls))
         self.assertTrue(any("--version" in call for call in calls))
+
+    def test_antigravity_planner_checks_agy_and_does_not_require_claude(self):
+        agy = str(ROOT / "tests" / "fake_agy.py")
+        os.environ["AAAGENT_AGY_BIN"] = agy
+        self.config('[orchestrator]\nmodel = "antigravity/gemini-4-neon-high"\n')
+        code, out, calls = self.doctor(claude=None, agy=agy)
+        self.assertEqual(code, 0, out)
+        self.assertIn("planner: antigravity/gemini-4-neon-high (antigravity)", out)
+        self.assertIn("agy logged in", out)
+        self.assertTrue(self.line_with(out, "claude CLI").strip().startswith("warn"), out)
+        self.assertIn("all good.", out)
+        self.assertTrue(any(argv[:2] == [agy, "login"] for argv in calls))
 
     def test_old_opencode_help_fails(self):
         self.config(f'[orchestrator]\nmodel = "{DS}"\n')

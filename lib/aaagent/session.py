@@ -14,8 +14,9 @@ import sys
 import time
 from pathlib import Path
 
-from . import attach, branching, dispatch, gitutil, sessions, tasks, worker, worktrees
-from .backends import find_claude, session_fits
+from . import attach, branching, compat, dispatch, gitutil, sessions, tasks, worker, worktrees
+from .backends import (_antigravity_git_subcommand_regex, antigravity_slug, find_agy,
+                       find_claude, session_fits)
 from .config import (REVIEWER, ROOT, Config, infer_backend, project_config_path,
                      set_toml_value)
 
@@ -27,6 +28,7 @@ HOOKS = ROOT / "claude" / "hooks"
 # Only this explicit list: marker variables (AAAGENT_DRIVER, AAAGENT_FOREGROUND, ...) must
 # not leak into the panes.
 FORWARDED_ENV = ("AAAGENT_USER_CONFIG", "AAAGENT_CLAUDE_BIN", "AAAGENT_OPENCODE_BIN",
+                 "AAAGENT_AGY_BIN", "AAAGENT_GEMINI_DIR",
                  "AAAGENT_GH", "AAAGENT_FETCH_TIMEOUT", "AAAGENT_POLL_SECONDS", "AAAGENT_BIN")
 
 
@@ -227,8 +229,100 @@ def opencode_command(project: Path, cfg: Config, first_prompt: str | None,
     return cmd
 
 
-def _record_opencode_chat(project: Path, session_id: str, first_prompt: str | None) -> None:
-    """chat.json and sessions.json for an opencode chat, mirroring record_session.py."""
+# -- Antigravity chats --------------------------------------------------------
+
+def gemini_dir() -> Path:
+    """The Gemini user config dir where agy reads custom agents from."""
+    override = os.environ.get("AAAGENT_GEMINI_DIR")
+    return Path(override) if override else Path.home() / ".gemini"
+
+
+def antigravity_agent_name(project: Path) -> str:
+    """A per-project agent name: the prompt says which project this chat belongs to."""
+    suffix = hashlib.sha1(str(project.resolve()).encode()).hexdigest()[:6]
+    return ("aaagent-" + re.sub(r"[^A-Za-z0-9_-]", "-", project.name) + "-" + suffix)
+
+
+def _agy_hook_command(event: str, project: Path) -> str:
+    argv = [sys.executable, str(HOOKS / "agy_chat.py"), event, str(project)]
+    return subprocess.list2cmdline(argv) if compat.is_windows() else shlex.join(argv)
+
+
+def write_antigravity_agent(project: Path, cfg: Config) -> Path:
+    """Write the project's agy custom agent and its hooks.json; returns the agent's directory."""
+    name = antigravity_agent_name(project)
+    directory = gemini_dir() / "config" / "agents" / name
+    body = (orchestrator_prompt(cfg, project)
+            + (ROOT / "prompts" / "orchestrator-antigravity.md").read_text())
+    agent_md = "\n".join([
+        "---",
+        f"name: {name}",
+        "description: aaagent orchestrator (plans and reviews; workers implement)",
+        "mainAgent: true",
+        "subagent: false",
+        "hooks: [hooks.json]",
+        "---",
+        "",
+        body,
+    ])
+    hooks = {"aaagent": {
+        "PreToolUse": [{
+            "matcher": "write_file|edit_file|run_command",
+            "hooks": [{"type": "command", "command": _agy_hook_command("guard", project),
+                       "timeout": 10}],
+        }],
+        "SessionStart": [{"type": "command", "command": _agy_hook_command("record", project)}],
+        "PreInvocation": [{"type": "command", "command": _agy_hook_command("record", project)}],
+        "Stop": [{"type": "command", "command": _agy_hook_command("stop", project)}],
+    }}
+    _write_atomic(directory / "agent.md", agent_md)
+    _write_atomic(directory / "hooks.json", json.dumps(hooks, indent=2) + "\n")
+    return directory
+
+
+def antigravity_chat_settings(project: Path) -> dict:
+    """The `--settings` for an interactive agy chat: only .aaagent/ is writable."""
+    root = project.resolve()
+    allow = ["command(aaagent)"]
+    allow += [f"command(git {verb})" for verb in ("status", "diff", "log", "show")]
+    allow += [f"read_file({root})", f"write_file({root / gitutil.AGENT_DIR})"]
+    deny: list[str] = []
+    for pattern in _denied_git(project):
+        verb = pattern.split()[1].rstrip("*")
+        deny.append(f"command(git {verb})")
+        deny.append(f"command(regex:{_antigravity_git_subcommand_regex(verb)})")
+    try:
+        entries = list(project.iterdir())
+    except OSError:
+        entries = []
+    # A second safety net, since hooks fail open: deny every existing top-level entry
+    # except .aaagent, never a parent of .aaagent.
+    deny += [f"write_file({entry.resolve()})" for entry in entries
+             if entry.name != gitutil.AGENT_DIR]
+    return {"permissions": {"allow": allow, "deny": deny}, "enableTerminalSandbox": False}
+
+
+def antigravity_command(project: Path, cfg: Config, agy: str, first_prompt: str | None,
+                        resume_id: str | None = None, model: str | None = None) -> list[str]:
+    """The argv that opens the interactive Antigravity chat."""
+    directory = write_antigravity_agent(project, cfg)
+    settings = antigravity_chat_settings(project)
+    cmd = [agy, "--model", antigravity_slug(model or cfg.planner_model),
+           "--agent", directory.name, "--mode", "accept-edits",
+           "--settings", json.dumps(settings)]
+    if cfg.planner_thinking:
+        cmd += ["--effort", cfg.planner_thinking]
+    if resume_id:
+        conv = resume_id[len("agy:"):] if resume_id.startswith("agy:") else resume_id
+        cmd += ["--conversation", conv]
+    if first_prompt:
+        cmd += ["-i", first_prompt]
+    return cmd
+
+
+def record_chat(project: Path, session_id: str, first_prompt: str | None, backend: str,
+                transcript: str | None = None) -> None:
+    """chat.json and sessions.json for an opencode or Antigravity chat, mirroring record_session.py."""
     path = chat_file(project)
     try:
         old = json.loads(path.read_text())
@@ -239,27 +333,28 @@ def _record_opencode_chat(project: Path, session_id: str, first_prompt: str | No
 
     previous = old.get("previous")
     if old.get("session_id") and old["session_id"] != session_id:
-        # Only a chat that was really used becomes `previous`; an opencode chat always was.
-        transcript = old.get("transcript_path")
-        if old.get("backend") == "opencode" or (transcript and Path(transcript).is_file()):
+        # Only a chat that was really used becomes `previous`; opencode and Antigravity always were.
+        old_transcript = old.get("transcript_path")
+        if (old.get("backend") in ("opencode", "antigravity")
+                or (old_transcript and Path(old_transcript).is_file())):
             previous = {k: old.get(k) for k in
                         ("session_id", "transcript_path", "at", "backend") if k in old}
     record = {
         "session_id": session_id,
-        "transcript_path": None,
+        "transcript_path": transcript,
         "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "backend": "opencode",
+        "backend": backend,
         "previous": previous,
     }
     _write_atomic(path, json.dumps(record, indent=2) + "\n")
-    sessions.record_start(project, session_id, None, backend="opencode")
+    sessions.record_start(project, session_id, transcript, backend=backend)
     if first_prompt:
         sessions.record_prompt(project, session_id, first_prompt)
 
 
 def chat_command(project: Path, cfg: Config, first_prompt: str | None,
                  resume_id: str | None = None, model: str | None = None) -> list[str]:
-    """The command that opens the chat, on Claude Code or on opencode."""
+    """The command that opens the chat, on Claude Code, opencode or Antigravity."""
     backend = infer_backend(model or cfg.planner_model)
     if resume_id and not session_fits(backend, resume_id):
         # Never hand a Claude session id to opencode or the reverse.
@@ -269,13 +364,22 @@ def chat_command(project: Path, cfg: Config, first_prompt: str | None,
         if not claude:
             raise RuntimeError("Claude Code CLI not found")
         return claude_command(project, cfg, claude, first_prompt, resume_id, model)
+    if backend == "antigravity":
+        agy = find_agy(cfg)
+        if not agy:
+            raise RuntimeError("Antigravity CLI (agy) not found; install it from "
+                               "https://antigravity.google/docs/cli/ or set workers.agy_bin")
+        if resume_id:
+            # A resumed conversation already has an id; a new one is recorded by the hook.
+            record_chat(project, resume_id, first_prompt, "antigravity")
+        return antigravity_command(project, cfg, agy, first_prompt, resume_id, model)
 
     binary = shutil.which(cfg.opencode_bin) or (
         cfg.opencode_bin if Path(cfg.opencode_bin).is_file() else None)
     if not binary:
         raise RuntimeError("opencode not found; run install.sh or set workers.opencode_bin")
     session_id = resume_id or new_opencode_session_id()
-    _record_opencode_chat(project, session_id, first_prompt)
+    record_chat(project, session_id, first_prompt, "opencode")
     return opencode_command(project, cfg, first_prompt, session_id, model)
 
 
@@ -288,15 +392,15 @@ def chat_file(project: Path) -> Path:
 def _usable(entry, backend: str | None = None) -> str | None:
     """The entry's session id, if its conversation is still on disk.
 
-    An opencode chat has no transcript file; its entry is usable as long as the backend
-    matches the chat that is about to start.
+    An opencode or Antigravity chat has no transcript file; its entry is usable as long as
+    the backend matches the chat that is about to start.
     """
     if not isinstance(entry, dict) or not entry.get("session_id"):
         return None
     entry_backend = entry.get("backend") or "claude"
     if backend is not None and entry_backend != backend:
         return None
-    if entry_backend == "opencode":
+    if entry_backend in ("opencode", "antigravity"):
         return entry["session_id"]
     transcript = entry.get("transcript_path")
     return entry["session_id"] if transcript and Path(transcript).is_file() else None

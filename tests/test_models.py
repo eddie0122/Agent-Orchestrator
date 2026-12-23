@@ -126,6 +126,27 @@ class ModelTest(unittest.TestCase):
         self.assertFalse(self.user_config.exists())
         self.assertEqual(Config.load(self.project).planner_model, "haiku")
 
+    def test_set_antigravity_planner_and_warn_when_agy_is_missing(self):
+        from unittest import mock
+        from aaagent import backends
+        code, out = self.cli("model", "planner", "antigravity/gemini-4-neon-high")
+        self.assertEqual(code, 0, out)
+        self.assertIn("applies when the next chat starts", out)
+        self.assertNotIn("/model", out)
+        self.assertIn("warning", out, "agy is not installed in this test")
+        self.assertEqual(Config.load(self.project).planner_backend, "antigravity")
+        fake_agy = ROOT / "tests" / "fake_agy.py"
+        os.environ["AAAGENT_AGY_BIN"] = str(fake_agy)
+        notes = models.set_model(self.project, True, models.PLANNER, "antigravity/gemini-4-neon-high")
+        self.assertFalse(any("warning" in n for n in notes))
+        self.assertIn("antigravity/gemini-4-neon-high", models.choices(
+            Config.load(self.project), models.PLANNER))
+        os.environ.pop("AAAGENT_AGY_BIN", None)
+        with mock.patch.object(backends, "find_agy", return_value=None):
+            notes = models.set_model(self.project, True, models.PLANNER,
+                                     "antigravity/gemini-4-neon-high")
+        self.assertTrue(any("not found" in n for n in notes))
+
     def test_project_config_overrides_the_user_config(self):
         path = project_config_path(self.project)
         path.write_text('[orchestrator]\nmodel = "haiku"\n')

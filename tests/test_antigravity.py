@@ -484,7 +484,7 @@ class AntigravityTest(unittest.TestCase):
         self.assertIn("sonnet", names)
         self.assertIn(DS, names)
         self.assertEqual(len(names), len(set(names)))
-        self.assertNotIn(NEON, models.choices(cfg, models.PLANNER))
+        self.assertIn(NEON, models.choices(cfg, models.PLANNER))
         self.config(f'[workers.worker1]\nmodel = "{NEON}"\n'
                     f'[reviewer]\nmodel = "{NEON_LOW}"\n')
         cfg = Config.load(self.project)
@@ -512,7 +512,7 @@ class AntigravityTest(unittest.TestCase):
         fake.write_text('#!/usr/bin/env python3\nimport sys\nsys.exit(1)\n')
         self.assertEqual(models.antigravity_choices(cfg), [])
 
-    def test_model_notes_and_planner_refusal(self):
+    def test_model_notes_and_planner(self):
         code, out = self.cli("model", "worker1", NEON)
         self.assertEqual(code, 0, out)
         self.assertIn("Google Antigravity (agy -p)", out)
@@ -524,13 +524,20 @@ class AntigravityTest(unittest.TestCase):
         self.assertIn("Google Antigravity (agy -p)", out)
         self.assertEqual(Config.load(self.project).reviewer_backend, "antigravity")
 
-        with self.assertRaises(FlowError) as caught:
-            models.set_model(self.project, False, models.PLANNER, NEON)
-        self.assertEqual(str(caught.exception), "the planner cannot run on Antigravity yet")
-        with self.assertRaises(FlowError):
-            models.set_model(self.project, False, models.PLANNER, "gemini-4-neon-high")
+        notes = models.set_model(self.project, False, models.PLANNER, NEON)
+        self.assertIn(f"planner model: {NEON}", notes[0])
+        self.assertTrue(any("applies when the next chat starts" in n for n in notes))
+        self.assertFalse(any("/model" in n for n in notes))
+        self.assertFalse(any("warning" in n for n in notes))
+        self.assertEqual(Config.load(self.project).planner_backend, "antigravity")
+        notes = models.set_model(self.project, False, models.PLANNER, "gemini-4-neon-high")
+        self.assertFalse(any("warning" in n for n in notes))
 
         os.environ["AAAGENT_AGY_BIN"] = str(Path(self.tmp.name) / "missing")
+        with mock.patch.object(backends.shutil, "which", return_value=None), \
+                mock.patch.object(backends, "is_macos", return_value=False):
+            notes = models.set_model(self.project, False, models.PLANNER, NEON)
+        self.assertTrue(any("not found" in n for n in notes))
         with mock.patch.object(backends.shutil, "which", return_value=None), \
                 mock.patch.object(backends, "is_macos", return_value=False):
             notes = models.backend_notes(Config.load(self.project), "worker1", NEON)

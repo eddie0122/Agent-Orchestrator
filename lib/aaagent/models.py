@@ -171,9 +171,10 @@ def choices(cfg: Config, target: str) -> list[str]:
     """Suggested models for `target`, always including the one in use."""
     if target == PLANNER:
         out = claude_choices()
-        # The planner can run on opencode too; offer those models whatever the current
-        # backend, so the list can switch the planner to opencode.
+        # The planner can run on opencode or Antigravity too; offer those models whatever
+        # the current backend, so the list can switch the planner's backend.
         out += [name for name in worker_choices(cfg) if name not in out]
+        out += [name for name in antigravity_choices(cfg) if name not in out]
     elif target == REVIEWER:
         out = ["planner", *new_worker_choices(cfg)]
     else:
@@ -197,8 +198,6 @@ def set_model(project: Path, cfg_scope_project: bool, target: str, model: str) -
     model = model.strip()
     if not model:
         raise FlowError("model name is empty")
-    if target == PLANNER and infer_backend(model) == "antigravity":
-        raise FlowError("the planner cannot run on Antigravity yet")
     if target == REVIEWER and model.lower() in PLANNER_MODEL_ALIASES:
         model = "planner"
     path = project_config_path(project) if cfg_scope_project else user_config_path()
@@ -229,6 +228,9 @@ def set_model(project: Path, cfg_scope_project: bool, target: str, model: str) -
             notes.append(f"applies when the next chat starts; in a running chat type /model {model}")
         else:
             notes.append("applies when the next chat starts")
+            if infer_backend(model) == "antigravity" and not backends.find_agy(cfg):
+                notes.append("warning: Antigravity CLI (agy) not found; install it from "
+                             "https://antigravity.google/docs/cli/ or set workers.agy_bin")
     else:
         notes.append("applies from the next dispatch")
         notes.extend(backend_notes(cfg, target, model))

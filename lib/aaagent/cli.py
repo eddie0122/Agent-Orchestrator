@@ -818,6 +818,8 @@ def cmd_doctor(args) -> int:
                 print("  info  opencode planner chat was verified on v2.2.7; "
                       "newer versions are expected to work")
     agy_uses: list[tuple[str, str]] = []
+    if cfg.planner_backend == "antigravity":
+        agy_uses.append(("planner", cfg.planner_model))
     for name in cfg.worker_names():
         try:
             model = cfg.worker_model(name)

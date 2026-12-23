@@ -136,6 +136,12 @@ class SummaryTest(unittest.TestCase):
             "opencode-go/deepseek-v4.1-flash · opencode")
         # Old status data without a backend infers it from the model's slash.
         self.assertEqual(status.planner_summary({"model": "opencode-go/kimi-k3"}), "opencode-go/kimi-k3 · opencode")
+        self.assertEqual(status.planner_summary({"model": "antigravity/gemini-4-neon-high",
+                                                 "backend": "antigravity"}),
+                         "antigravity/gemini-4-neon-high · antigravity")
+        self.assertEqual(status.planner_summary({"model": "antigravity/gemini-4-neon-high",
+                                                 "backend": "antigravity", "thinking": "high"}),
+                         "antigravity/gemini-4-neon-high · antigravity · high")
 
     def test_transitions(self):
         before = {"tasks": [task(status="running"), task(id="005-x", number=5, status="running")]}
