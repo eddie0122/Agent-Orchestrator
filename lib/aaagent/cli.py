@@ -498,8 +498,11 @@ def cmd_status(args) -> int:
         queued = len(worker.pending_jobs(project, name)) if worker.queue_dir(project, name).is_dir() else 0
         doing = f"running {job['phase']} {job['task']} r{job['round']}" if job else ("idle" if pid else "-")
         label = cfg.worker_label(name)
-        if cfg.worker_backend(name) == "claude":
+        backend = cfg.worker_backend(name)
+        if backend == "claude":
             label += " [claude]"
+        elif backend == "antigravity":
+            label += " [antigravity]"
         print(f"  {name:<9} {label:<36} {'up (pid %d)' % pid if pid else 'stopped':<15} "
               f"{doing}{f', {queued} queued' if queued else ''}")
     print(f"reviewer: {models.reviewer_label(cfg)}")
@@ -513,6 +516,8 @@ def cmd_status(args) -> int:
         label = cfg.worker_label(models.REVIEWER)
         if cfg.reviewer_backend == "claude":
             label += " [claude]"
+        elif cfg.reviewer_backend == "antigravity":
+            label += " [antigravity]"
         print(f"  {'reviewer':<9} {label:<36} {'up (pid %d)' % pid if pid else 'stopped':<15} "
               f"{doing}{f', {queued} queued' if queued else ''}")
     active = tasks.active_tasks(project)
@@ -758,15 +763,16 @@ def _sandbox_backends(cfg) -> tuple[bool, bool]:
         if not cfg.reviewer_is_planner:
             if cfg.reviewer_backend == "claude":
                 claude_workers = True
-            else:
+            elif cfg.reviewer_backend == "opencode":
                 opencode_workers = True
     except ConfigError:
         pass
     try:
         for name in cfg.worker_names():
-            if cfg.worker_backend(name) == "claude":
+            backend = cfg.worker_backend(name)
+            if backend == "claude":
                 claude_workers = True
-            else:
+            elif backend == "opencode":
                 opencode_workers = True
     except ConfigError:
         pass
@@ -811,6 +817,7 @@ def cmd_doctor(args) -> int:
             if ok and version > (2, 2, 7):
                 print("  info  opencode planner chat was verified on v2.2.7; "
                       "newer versions are expected to work")
+    agy_uses: list[tuple[str, str]] = []
     for name in cfg.worker_names():
         try:
             model = cfg.worker_model(name)
@@ -821,6 +828,8 @@ def cmd_doctor(args) -> int:
         if backend == "claude":
             good &= _check(bool(backends.worker_claude(cfg)), f"worker {name}: {model} (claude)",
                            "install Claude Code or set workers.claude_bin")
+        elif backend == "antigravity":
+            agy_uses.append((f"worker {name}", model))
         elif oc:
             good &= _check(model in model_list, f"worker {name}: {model}", "check `opencode models` and your config")
     try:
@@ -838,9 +847,24 @@ def cmd_doctor(args) -> int:
             if backend == "claude":
                 good &= _check(bool(backends.worker_claude(cfg)), f"reviewer: {model} (claude)",
                                "install Claude Code or set workers.claude_bin")
+            elif backend == "antigravity":
+                agy_uses.append(("reviewer", model))
             elif oc:
                 good &= _check(model in model_list, f"reviewer: {model}",
                                "check `opencode models` and your config")
+    if agy_uses:
+        agy = backends.find_agy(cfg)
+        good &= _check(bool(agy), "Antigravity CLI (agy)",
+                       "install from https://antigravity.google/docs/cli/ or set workers.agy_bin")
+        if agy:
+            login_ok = _run_ok([agy, "login", "--status"], 30)
+            good &= _check(login_ok, "agy logged in", "run: agy login")
+            agy_model_list = [line.split()[0] for line in _run_quiet([agy, "models"], 30).splitlines()
+                              if line.split()]
+            for label, model in agy_uses:
+                slug = backends.antigravity_slug(model)
+                good &= _check(slug in agy_model_list, f"{label}: {model} (antigravity)",
+                               "check `agy models` and your config")
     if oc:
         agents_dir = Path.home() / ".config" / "opencode" / "agents"
         for agent in (cfg.implement_agent, cfg.commit_agent, cfg.review_agent):

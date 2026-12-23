@@ -364,19 +364,20 @@ def _standalone(cmd: list[str]) -> list[str]:
 
 def run_job(project: Path, job: dict, cfg: Config, out=sys.stdout) -> dict:
     backend = job.get("backend") or infer_backend(job["model"])
-    cmd = backends.command(job, cfg)
     # A task with its own worktree runs the backend there; its job dict names the directory.
     workdir = Path(job["cwd"]) if job.get("cwd") else project
     # The setting may have changed on disk since the daemon loaded its config, so read it
     # fresh for this job; the rest of the job still runs with the daemon's config.
     sandbox_cfg = _current_config(project, cfg)
     # The commit job runs repository hooks and is already restricted by its permissions,
-    # so it is not sandboxed.
-    if sandbox_cfg.worker_sandbox == "on" and job.get("phase") != "commit":
+    # so it is not sandboxed. Antigravity enforces its own sandbox through --settings.
+    sandboxed = sandbox_cfg.worker_sandbox == "on" and job.get("phase") != "commit"
+    cmd = backends.command(job, cfg, project=project, sandboxed=sandboxed)
+    if sandboxed:
         if backend == "claude":
             cmd = backends.with_settings(
                 cmd, {"sandbox": sandbox.claude_sandbox(project, workdir, sandbox_cfg)})
-        else:
+        elif backend == "opencode":
             # The background service would run this job's tools outside the sandbox.
             cmd = sandbox.bwrap_argv(
                 _standalone(cmd), project=project, workdir=workdir,

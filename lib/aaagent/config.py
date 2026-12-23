@@ -27,8 +27,10 @@ PLANNER_CHOICES = [*CLAUDE_ALIASES, "claude-opus-5-6", "claude-sonnet-5-6",
 PLANNER_THINKING = ["low", "medium", "high", "xhigh", "max"]
 WORKER_THINKING_FALLBACK = ["low", "high", "max"]
 
-# How a worker job runs: in opencode, or in headless Claude Code (`claude -p`).
-BACKENDS = ("opencode", "claude")
+# How a worker job runs: in opencode, headless Claude Code (`claude -p`), or Google's
+# official Antigravity CLI (`agy -p`).
+BACKENDS = ("opencode", "claude", "antigravity")
+ANTIGRAVITY_PREFIX = "antigravity/"
 
 # `[git] branch_mode`: where tasks commit. "pr-auto" is "pr" without the question: the
 # planner opens the pull request by itself and the chat restarts afterwards. "none" is
@@ -58,8 +60,11 @@ class ConfigError(Exception):
 
 
 def infer_backend(model: str) -> str:
-    """opencode model ids are `provider/model`; Claude model names have no slash."""
-    return "opencode" if "/" in str(model) else "claude"
+    """`antigravity/<slug>` and `gemini-*` run on Antigravity; opencode ids have a slash."""
+    text = str(model)
+    if text.startswith(ANTIGRAVITY_PREFIX) or (text.startswith("gemini-") and "/" not in text):
+        return "antigravity"
+    return "opencode" if "/" in text else "claude"
 
 
 def is_macos() -> bool:
@@ -274,6 +279,10 @@ class Config:
             if cand.is_file():
                 return str(cand)
         return value
+
+    @property
+    def agy_bin(self) -> str:
+        return os.environ.get("AAAGENT_AGY_BIN") or self.data["workers"].get("agy_bin") or ""
 
     @property
     def implement_agent(self) -> str:

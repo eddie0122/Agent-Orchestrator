@@ -11,12 +11,12 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from . import sandbox
-from .config import (CLAUDE_ALIASES, PLANNER_CHOICES, PLANNER_THINKING, PLANNER_MODEL_ALIASES,
-                     REVIEWER, BACKENDS, WORKER_THINKING_FALLBACK, MIN_REVIEW_ROUNDS,
-                     MAX_REVIEW_ROUNDS, Config, file_worker_names, infer_backend,
-                     project_config_path, seed_workers, remove_toml_section, set_toml_value,
-                     user_config_path)
+from . import backends, sandbox
+from .config import (ANTIGRAVITY_PREFIX, CLAUDE_ALIASES, PLANNER_CHOICES, PLANNER_THINKING,
+                     PLANNER_MODEL_ALIASES, REVIEWER, BACKENDS, WORKER_THINKING_FALLBACK,
+                     MIN_REVIEW_ROUNDS, MAX_REVIEW_ROUNDS, Config, file_worker_names,
+                     infer_backend, project_config_path, seed_workers, remove_toml_section,
+                     set_toml_value, user_config_path)
 from .tasks import FlowError
 PLANNER = "planner"
 PLANNER_ALIASES = {"planner", "orchestrator", "claude"}
@@ -56,6 +56,31 @@ def worker_choices(cfg: Config) -> list[str]:
     if proc.returncode != 0:
         return []
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+AGY_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def antigravity_choices(cfg: Config) -> list[str]:
+    """`antigravity/<slug>` for each model line of `agy models`; [] on any failure."""
+    agy = backends.find_agy(cfg)
+    if not agy:
+        return []
+    try:
+        proc = subprocess.run([agy, "models"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0:
+        return []
+    out: list[str] = []
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 2 or not AGY_MODEL_RE.fullmatch(parts[0]):
+            continue
+        model = ANTIGRAVITY_PREFIX + parts[0]
+        if model not in out:
+            out.append(model)
+    return out
 
 
 CATALOG_MODEL_ID_RE = r"claude-[A-Za-z0-9._-]+"
@@ -160,9 +185,10 @@ def choices(cfg: Config, target: str) -> list[str]:
 
 
 def new_worker_choices(cfg: Config) -> list[str]:
-    """Model ids a new worker could run: opencode's models, then Claude model names."""
+    """Model ids a new worker could run: opencode, Claude, then Antigravity models."""
     out = worker_choices(cfg)
     out += [name for name in claude_choices() if name not in out]
+    out += [name for name in antigravity_choices(cfg) if name not in out]
     return out
 
 
@@ -171,6 +197,8 @@ def set_model(project: Path, cfg_scope_project: bool, target: str, model: str) -
     model = model.strip()
     if not model:
         raise FlowError("model name is empty")
+    if target == PLANNER and infer_backend(model) == "antigravity":
+        raise FlowError("the planner cannot run on Antigravity yet")
     if target == REVIEWER and model.lower() in PLANNER_MODEL_ALIASES:
         model = "planner"
     path = project_config_path(project) if cfg_scope_project else user_config_path()
@@ -247,9 +275,22 @@ def _reviewer_model_notes(project: Path, path: Path, model: str) -> list[str]:
 
 
 def backend_notes(cfg: Config, name: str, model: str) -> list[str]:
-    """The opencode/Claude notes `aaagent model` and `aaagent workers add` share."""
-    if cfg.worker_backend(name) == "claude":
+    """The opencode/Claude/Antigravity notes `aaagent model` and `aaagent workers add` share."""
+    backend = cfg.worker_backend(name)
+    if backend == "claude":
         return [f"{name} now runs on Claude Code (claude -p), not opencode"]
+    if backend == "antigravity":
+        notes = [f"{name} now runs on Google Antigravity (agy -p), not opencode"]
+        if not backends.find_agy(cfg):
+            notes.append("warning: Antigravity CLI (agy) not found; install it from "
+                         "https://antigravity.google/docs/cli/ or set workers.agy_bin")
+        else:
+            available = antigravity_choices(cfg)
+            slugs = [backends.antigravity_slug(c) for c in available]
+            if slugs and backends.antigravity_slug(model) not in slugs:
+                notes.append(f"warning: {backends.antigravity_slug(model)} is not in "
+                             "`agy models`; check the name")
+        return notes
     available = worker_choices(cfg)
     if available and model not in available:
         return [f"warning: {model} is not in `opencode models`; check the name"]
@@ -443,10 +484,10 @@ def thinking_choices(cfg: Config, target: str) -> list[str]:
     if target == REVIEWER:
         if cfg.reviewer_is_planner:
             return []
-        if cfg.reviewer_backend == "claude":
+        if cfg.reviewer_backend in ("claude", "antigravity"):
             return list(PLANNER_THINKING)
         return worker_thinking_choices(cfg, cfg.reviewer_model)
-    if cfg.worker_backend(target) == "claude":
+    if cfg.worker_backend(target) in ("claude", "antigravity"):
         return list(PLANNER_THINKING)
     return worker_thinking_choices(cfg, cfg.worker_model(target))
 
