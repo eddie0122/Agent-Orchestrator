@@ -16,7 +16,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from .config import ROOT, Config, infer_backend
+from .config import ROOT, Config, infer_backend, is_macos
 
 HOOKS = ROOT / "claude" / "hooks"
 DIM, BOLD, RED, GREEN, RESET = "\033[2m", "\033[1m", "\033[31m", "\033[32m", "\033[0m"
@@ -38,6 +38,9 @@ def _short(value, limit: int = 110) -> str:
 
 # -- the claude binary ---------------------------------------------------------
 
+MACOS_CLAUDE_FALLBACKS = ("/opt/homebrew/bin/claude", "/usr/local/bin/claude")
+
+
 def find_claude(cfg: Config) -> str | None:
     configured = cfg.orchestrator.get("claude_bin")
     if configured:
@@ -51,6 +54,10 @@ def find_claude(cfg: Config) -> str | None:
     for cand in (home / ".local" / "bin" / "claude", home / ".claude" / "local" / "claude"):
         if cand.is_file():
             return str(cand)
+    if is_macos():
+        for cand in MACOS_CLAUDE_FALLBACKS:
+            if Path(cand).is_file():
+                return cand
     bundled = []
     for ext_root in (".vscode-server", ".vscode", ".cursor-server"):
         bundled += glob.glob(str(home / ext_root / "extensions" / "anthropic.claude-code-*" /

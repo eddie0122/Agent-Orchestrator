@@ -40,7 +40,7 @@ Most AI coding tools run one model for everything. aaagent splits the work by pr
 
 - **Independent review.** The reviewer does not trust the worker's report: it re-runs the validation and the full test suite and checks every "Done when" item.
 - **Integration check before a pull request** (`[integration] command`).
-- **Rules enforced by code, not prompts.** The planner cannot edit project files, workers cannot commit or push, nothing is pushed until you say yes, and an optional OS sandbox (bubblewrap) confines worker and reviewer jobs.
+- **Rules enforced by code, not prompts.** The planner cannot edit project files, workers cannot commit or push, nothing is pushed until you say yes, and an optional OS sandbox confines worker and reviewer jobs (bubblewrap on Linux for opencode jobs; Claude jobs use Claude Code's own sandbox).
 - **Works the way you do.** VS Code sidebar or terminal dashboard, branch-per-session and pull requests, or No Git mode for folders that must not be a repository.
 
 ### Compared with a single-agent tool
@@ -74,13 +74,13 @@ The planner is Claude Opus by default and can run on an opencode model instead (
 
 ## Requirements
 
-- Linux with bash (tmux is installed with apt when available)
+- Linux with bash, or macOS with zsh or bash (tmux is installed with apt on Linux, or with Homebrew on macOS when available)
 - Python 3.11+
 - git and curl
 - a Claude subscription for the planner (Claude Code login) and an OpenCode Go subscription for the workers (opencode login)
 - optional: VS Code (local or Remote-SSH)
 - optional: `gh` (GitHub CLI, logged in) for pull requests
-- optional: `bubblewrap` + `socat` for the sandbox
+- optional: `bubblewrap` + `socat` for the sandbox on Linux with opencode jobs; on macOS bubblewrap is Linux-only, so use Claude workers or leave the sandbox off (Claude jobs use Claude Code's own sandbox)
 
 ## Install
 
@@ -96,7 +96,7 @@ cd Agent-Orchestrator-main
 ./install.sh
 ```
 
-Open a new terminal (or `source ~/.bashrc`) and check with `aaagent doctor`.
+Open a new terminal (or source your shell rc file: `~/.bashrc` on Linux, `~/.zshrc` or `~/.bash_profile` on macOS) and check with `aaagent doctor`.
 
 - **Keep the folder.** The installed `aaagent` command and agents are links into it — move or delete it and they break; re-run `./install.sh` after moving.
 - **Run `install.sh` from the folder** (`./install.sh`). `curl … | bash` of the script alone does not work, because it locates itself and links the checkout's files into `~/.local/bin` and `~/.config/opencode/agents/`.
@@ -107,15 +107,15 @@ The installer is safe to re-run. Run `./install.sh --no-tmux` to skip installing
 
 - checks python 3.11+ and git
 - installs opencode and the Claude Code CLI if they are missing, and asks you to log in if needed
-- installs tmux with apt, which asks for your sudo password (skip with `--no-tmux`; workers then run in the background)
+- installs tmux with apt on Linux (asks for your sudo password) or `brew install tmux` on macOS when Homebrew is present (skip with `--no-tmux`; workers then run in the background)
 - registers the `aaagent-worker`, `aaagent-committer` and `aaagent-reviewer` agents in `~/.config/opencode/agents/`
-- links `aaagent` into `~/.local/bin`
-- builds and installs the VSCode extension (skip it with `--no-vscode`)
+- links `aaagent` into `~/.local/bin` and adds it to PATH in `~/.bashrc` (Linux), `~/.zshrc` (macOS zsh) or `~/.bash_profile` (macOS bash)
+- builds and installs the VSCode extension (skip it with `--no-vscode`; on macOS the VS Code app bundle's `code` CLI is found automatically)
 - runs `aaagent doctor`
 
 It also cleans up an install from before the rename (the `aa` command, `aa-*` agents, `~/.config/auto-agent/`).
 
-`./uninstall.sh` removes the links and the VSCode extension. It leaves your config and logins alone.
+`./uninstall.sh` removes the links and the VSCode extension (including from the macOS app bundle's `code` CLI). It leaves your config and logins alone.
 
 ### Update
 
@@ -230,7 +230,7 @@ A running worker row shows the task, round (`r1/3`), elapsed time and step count
 | `t` | the same for a thinking level (the reviewer has one only while a model reviews) |
 | `v` | choose who reviews each round: the planner (the chat) or a model (Claude or opencode); type a name if it is not listed |
 | `L` | change how many review rounds a task gets before aaagent asks you (1–50, from 1–10 or typed) |
-| `S` | turn the OS sandbox for worker and reviewer jobs on or off (it needs bubblewrap) |
+| `S` | turn the OS sandbox for worker and reviewer jobs on or off (on Linux it needs bubblewrap; bubblewrap is Linux-only for opencode jobs, while Claude jobs use Claude Code's own sandbox) |
 | `B` | git branch mode: current branch, new branch, or new branch + pull request (see Branches and pull requests) |
 | `+` | add a worker, after picking its model |
 | `-` | remove the selected worker, after a y/n question |
@@ -521,7 +521,7 @@ Opus runs these itself. They are also useful for you:
 | `aaagent thinking [<target> [<level>]]` | show, list (`--list`), pick or set the planner, reviewer and worker thinking levels |
 | `aaagent reviewer [<model\|planner\|worker>] [--thinking LEVEL]` | show or set who reviews each round: a model with its own job, or planner (the chat); a worker name copies its model |
 | `aaagent review-rounds [N] [--project] [--json]` | show or set how many implement/fix rounds a task gets before aaagent stops and asks you (1–50) |
-| `aaagent sandbox [on\|off] [--project] [--json]` | show or turn the OS sandbox for worker and reviewer jobs on or off (it needs bubblewrap and socat) |
+| `aaagent sandbox [on\|off] [--project] [--json]` | show or turn the OS sandbox for worker and reviewer jobs on or off (needs bubblewrap and socat on Linux; on macOS bubblewrap is Linux-only, so use Claude workers or leave it off — Claude jobs use Claude Code's own sandbox) |
 | `aaagent branch-mode [current\|branch\|pr\|pr-auto\|none] [--json]` | show or set where tasks commit: the current branch, a new branch per chat session, that plus a pull request, that without asking and with a chat restart, or no git at all |
 | `aaagent pr` | finish the open branch: push it, open its pull request and switch back to the base branch (or retry the last failed one) |
 | `aaagent branch-done` | finish the open branch without pushing and switch back to the base branch |
@@ -597,7 +597,7 @@ Switching to or from `none` is refused while tasks are active or a branch is ope
 
 ### Images
 
-The chat runs on the machine where aaagent runs, so an image has to be on that machine first: copy it with `scp`, or drag it into VSCode's Explorer. Then run `aaagent attach shot.png`; it types `@.aaagent/attachments/…` into the chat, and Opus reads the image. You can also type `@path/to/image.png` in the chat yourself. A path from another computer (for example `/Users/me/Downloads/band.jpg` or `C:\Users\me\Downloads\band.jpg` over Remote-SSH) is not a file on the server, so Opus cannot open it: it tells you to attach the image instead, and in VSCode dropping it on the chat with Shift copies it for you. That Shift-drop works for any file up to 5 MB, not only images, and Windows paths are understood. On a desktop Linux session, `xclip -selection clipboard -t image/png -o | aaagent attach -` attaches the clipboard. Attachments live in `.aaagent/attachments/`: they are never committed, and you can delete them at any time. An opencode planner gets images the same way (`aaagent attach`, VS Code Attach Image / Shift-drop): it opens each mentioned image with its read tool, so the planner model must accept images (for example `opencode-go/deepseek-v4.1-flash` or `opencode-go/hy4`); a text-only model says it cannot see the image. For a path from the user's computer, the opencode planner runs `aaagent fetch-local`, which does what the Claude hook does.
+The chat runs on the machine where aaagent runs, so an image has to be on that machine first: copy it with `scp`, or drag it into VSCode's Explorer. Then run `aaagent attach shot.png`; it types `@.aaagent/attachments/…` into the chat, and Opus reads the image. You can also type `@path/to/image.png` in the chat yourself. A path from another computer (for example `/Users/me/Downloads/band.jpg` or `C:\Users\me\Downloads\band.jpg` over Remote-SSH) is not a file on the server, so Opus cannot open it: it tells you to attach the image instead, and in VSCode dropping it on the chat with Shift copies it for you. That Shift-drop works for any file up to 5 MB, not only images, and Windows paths are understood. On a desktop Linux session, `xclip -selection clipboard -t image/png -o | aaagent attach -` attaches the clipboard. On macOS, `screencapture -i shot.png && aaagent attach shot.png` takes a screenshot (drag to select an area, or press Space for a window) and attaches it. Attachments live in `.aaagent/attachments/`: they are never committed, and you can delete them at any time. An opencode planner gets images the same way (`aaagent attach`, VS Code Attach Image / Shift-drop): it opens each mentioned image with its read tool, so the planner model must accept images (for example `opencode-go/deepseek-v4.1-flash` or `opencode-go/hy4`); a text-only model says it cannot see the image. For a path from the user's computer, the opencode planner runs `aaagent fetch-local`, which does what the Claude hook does.
 
 ### Background work
 
@@ -627,7 +627,7 @@ Code enforces these; they are not just prompt instructions:
 - **Parallel tasks only with disjoint `files:`.** Several tasks may be active in one working tree, but only when every plan declares the files it may change and those lists do not overlap; anything else keeps the working tree to one task. With `[parallel] isolation = "worktree"` each task also gets its own git worktree, and its commit is applied to the branch only after approval.
 - **Your own uncommitted changes stay out of the commit.** Files that were already modified when a task started are listed and excluded from its commit.
 - **Integration check before a pull request.** With `[integration] command` set, `aaagent pr` and `aaagent branch-done` refuse while it fails for the current commit.
-- **Optional OS sandbox.** With `[workers] sandbox = "on"`, worker jobs and a model reviewer's review jobs run inside a sandbox: writes go only to the task's worktree, its git folder and the configured caches (`sandbox_writable`); `plan.md`, reviews, `.aaagent/config.toml` and `lessons.md` are read-only (review jobs cannot change `plan.md` or `report-*.md`); `.env` files are hidden. opencode jobs keep network access; Claude jobs' Bash reaches only `sandbox_allowed_domains`. Hiding `.env` conflicts with `[parallel] links` that include `.env`, so set `sandbox_hide = []` if the tests need it. The commit job, the automatic check command and the planner chat (and so planner reviews) are not sandboxed. Sandboxed opencode jobs run with `--standalone`, so their tools run inside the sandbox instead of in opencode's shared background service; they therefore start a private opencode server per job, which is slightly slower. It needs `sudo apt-get install bubblewrap socat`. Turn it on or off with `aaagent sandbox on|off`, `S` in the dashboard, or **Change Sandbox…** in VSCode.
+- **Optional OS sandbox.** With `[workers] sandbox = "on"`, worker jobs and a model reviewer's review jobs run inside a sandbox: writes go only to the task's worktree, its git folder and the configured caches (`sandbox_writable`); `plan.md`, reviews, `.aaagent/config.toml` and `lessons.md` are read-only (review jobs cannot change `plan.md` or `report-*.md`); `.env` files are hidden. opencode jobs keep network access; Claude jobs' Bash reaches only `sandbox_allowed_domains`. Hiding `.env` conflicts with `[parallel] links` that include `.env`, so set `sandbox_hide = []` if the tests need it. The commit job, the automatic check command and the planner chat (and so planner reviews) are not sandboxed. Sandboxed opencode jobs run with `--standalone`, so their tools run inside the sandbox instead of in opencode's shared background service; they therefore start a private opencode server per job, which is slightly slower. It needs `sudo apt-get install bubblewrap socat` on Linux. bubblewrap is Linux-only for opencode jobs; on macOS use Claude workers or leave the sandbox off, and Claude jobs use Claude Code's own sandbox. Turn it on or off with `aaagent sandbox on|off`, `S` in the dashboard, or **Change Sandbox…** in VSCode.
 - **Escalation:** a failed implement/fix job is retried once on the fallback worker; a failed review is retried once on the reviewer itself, then the round goes back to the planner. After `fallback_after_failed_reviews` rejected reviews in a row (default 2) the task moves to the fallback worker. After `max_review_rounds` rounds without approval (default 3; change it with `aaagent review-rounds`) Opus stops and asks you. A reviewer that finds the plan itself wrong (`plan_problem`) stops the loop instead: the planner revises `plan.md`, the next dispatch is a fix round on the same worker, and plan_problem rounds do not count toward the fallback worker.
 
 Without the sandbox these are permission rules, not a sandbox. Workers run as your user, so treat this like giving a junior developer a shell on the machine.
@@ -639,14 +639,14 @@ Put overrides in `~/.config/aaagent/config.toml`, or in `<project>/.aaagent/conf
 ```toml
 [orchestrator]
 model = "opus"                    # a Claude model name runs on Claude Code, an opencode id (provider/model) on opencode
-claude_bin = ""                   # Claude Code only: path to the claude binary; empty = auto-detect
+claude_bin = ""                   # Claude Code only: path to the claude binary; empty = auto-detect (PATH and common install locations, including Homebrew on macOS)
 thinking = "high"                 # Claude Code only, claude --effort: low, medium, high, xhigh or max; empty = the default
 extra_args = []                   # Claude Code only: any other claude arguments (an --effort here wins over `thinking`)
 
 [workers]
-opencode_bin = ""                 # path to opencode; empty = on PATH
+opencode_bin = ""                 # path to opencode; empty = auto-detect (PATH and common install locations, including Homebrew on macOS)
 claude_bin = ""                   # path to claude for Claude workers; empty = the chat's
-sandbox = "off"                   # "on" = an OS sandbox for worker and reviewer jobs (opencode: bubblewrap; Claude: Claude Code's sandbox)
+sandbox = "off"                   # "on" = an OS sandbox for worker and reviewer jobs (opencode: bubblewrap, Linux-only; Claude: Claude Code's own sandbox)
 sandbox_writable = ["~/.cache", "~/.npm"]   # extra dirs a sandboxed worker may write
 sandbox_hide = [".env", ".env.*"]           # project files a sandboxed worker cannot read (.env.example stays)
 sandbox_allowed_domains = []                # hosts Claude jobs' Bash may reach
@@ -703,4 +703,4 @@ node --test vscode/test/                   # extension logic + activate() agains
 python3 vscode/build_vsix.py               # → vscode/dist/local.aaagent-<version>.vsix
 ```
 
-`AAAGENT_POLL_SECONDS` shortens the daemon and dispatch polling interval and is meant for tests.
+`AAAGENT_POLL_SECONDS` shortens the daemon and dispatch polling interval and is meant for tests. The same test commands run on Linux and macOS. On macOS, aaagent also finds `opencode` and `claude` in common install locations (`~/.opencode/bin`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`) when launched from an editor with a minimal PATH.

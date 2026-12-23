@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import tomllib
 from pathlib import Path
@@ -56,6 +57,20 @@ class ConfigError(Exception):
 def infer_backend(model: str) -> str:
     """opencode model ids are `provider/model`; Claude model names have no slash."""
     return "opencode" if "/" in str(model) else "claude"
+
+
+def is_macos() -> bool:
+    """True on macOS (looked up at call time so tests can patch it)."""
+    return sys.platform == "darwin"
+
+
+def macos_opencode_candidates(name: str) -> list[Path]:
+    """Common install locations for a bare command name on macOS, in priority order."""
+    home = Path.home()
+    return [home / ".opencode" / "bin" / name,
+            home / ".local" / "bin" / name,
+            Path("/opt/homebrew/bin") / name,
+            Path("/usr/local/bin") / name]
 
 
 def user_config_path() -> Path:
@@ -249,7 +264,13 @@ class Config:
 
     @property
     def opencode_bin(self) -> str:
-        return os.environ.get("AAAGENT_OPENCODE_BIN") or self.data["workers"].get("opencode_bin") or "opencode"
+        value = os.environ.get("AAAGENT_OPENCODE_BIN") or self.data["workers"].get("opencode_bin") or "opencode"
+        if "/" in value or not is_macos() or shutil.which(value):
+            return value
+        for cand in macos_opencode_candidates(value):
+            if cand.is_file():
+                return str(cand)
+        return value
 
     @property
     def implement_agent(self) -> str:

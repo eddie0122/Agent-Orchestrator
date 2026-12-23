@@ -5,6 +5,9 @@
 #   ./install.sh --no-vscode  skip installing the VSCode extension
 set -euo pipefail
 
+IS_MACOS=0
+if [ "$(uname -s)" = "Darwin" ]; then IS_MACOS=1; fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
 OC_AGENTS="$HOME/.config/opencode/agents"
@@ -25,9 +28,21 @@ ok()   { printf '  \033[32mok\033[0m   %s\n' "$*"; }
 warn() { printf '  \033[33mwarn\033[0m %s\n' "$*"; }
 die()  { printf '  \033[31mFAIL\033[0m %s\n' "$*" >&2; exit 1; }
 interactive() { [ -t 0 ] && [ -t 1 ]; }
+realpath_portable() {
+  python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
 STEP=0; STEPS=9
 step() { STEP=$((STEP + 1)); bold "$STEP/$STEPS $*"; }
 export PATH="$BIN_DIR:$HOME/.opencode/bin:$PATH"
+if [ "$IS_MACOS" = 1 ]; then
+  for _dir in /opt/homebrew/bin /usr/local/bin; do
+    case ":$PATH:" in
+      *":$_dir:"*) ;;
+      *) if [ -d "$_dir" ]; then PATH="$PATH:$_dir"; fi ;;
+    esac
+  done
+  export PATH
+fi
 
 step "prerequisites"
 command -v python3 >/dev/null || die "python3 is required"
@@ -82,9 +97,14 @@ if command -v tmux >/dev/null; then
   ok "$(tmux -V)"
 elif [ "$WANT_TMUX" = 0 ]; then
   warn "skipped (--no-tmux); workers will run in the background"
-elif command -v apt-get >/dev/null && { sudo -n true 2>/dev/null || interactive; }; then
+elif [ "$IS_MACOS" = 1 ] && command -v brew >/dev/null; then
+  echo "  installing tmux with Homebrew…"
+  if brew install tmux >/dev/null; then ok "$(tmux -V)"; else warn "tmux install failed; workers will run in the background"; fi
+elif [ "$IS_MACOS" = 0 ] && command -v apt-get >/dev/null && { sudo -n true 2>/dev/null || interactive; }; then
   echo "  installing tmux with apt (sudo may ask for your password)…"
   if sudo apt-get install -y tmux >/dev/null; then ok "$(tmux -V)"; else warn "tmux install failed; workers will run in the background"; fi
+elif [ "$IS_MACOS" = 1 ]; then
+  warn "tmux not installed. Later: brew install tmux (Homebrew: https://brew.sh). Workers will run in the background meanwhile."
 else
   warn "tmux not installed (needs sudo). Later: sudo apt-get install tmux. Workers will run in the background meanwhile."
 fi
@@ -121,15 +141,23 @@ step "aaagent command"
 mkdir -p "$BIN_DIR"
 chmod +x "$ROOT/bin/aaagent" "$ROOT/claude/hooks/guard_edit.py" "$ROOT/claude/hooks/record_session.py"
 existing="$(command -v aaagent || true)"
-if [ -n "$existing" ] && [ "$(readlink -f "$existing")" != "$ROOT/bin/aaagent" ]; then
+if [ -n "$existing" ] && [ "$(realpath_portable "$existing")" != "$(realpath_portable "$ROOT/bin/aaagent")" ]; then
   warn "another 'aaagent' exists at $existing; $BIN_DIR/aaagent will be used only if $BIN_DIR comes first in PATH"
 fi
 ln -sfn "$ROOT/bin/aaagent" "$BIN_DIR/aaagent"
 ok "$BIN_DIR/aaagent → $ROOT/bin/aaagent"
+if [ "$IS_MACOS" = 1 ]; then
+  case "$(basename "${SHELL:-/bin/zsh}")" in
+    bash) RC_FILE="$HOME/.bash_profile" ;;
+    *) RC_FILE="$HOME/.zshrc" ;;
+  esac
+else
+  RC_FILE="$HOME/.bashrc"
+fi
 MARK="# auto-agent: ~/.local/bin on PATH"
-if ! grep -qF "$MARK" "$HOME/.bashrc" 2>/dev/null; then
-  printf '\n%s\ncase ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac\n' "$MARK" >> "$HOME/.bashrc"
-  ok "added ~/.local/bin to PATH in ~/.bashrc"
+if ! grep -qF "$MARK" "$RC_FILE" 2>/dev/null; then
+  printf '\n%s\ncase ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac\n' "$MARK" >> "$RC_FILE"
+  ok "added ~/.local/bin to PATH in $RC_FILE"
 fi
 
 step "configuration"
@@ -160,10 +188,15 @@ else
 fi
 
 step "VSCode extension"
-# The VSCode CLI that installs into this machine's VSCode: a local `code`, or the
-# newest VSCode server (Remote-SSH) install.
+# The VSCode CLI that installs into this machine's VSCode: a local `code`, the macOS
+# app bundle's CLI, or the newest VSCode server (Remote-SSH) install.
 find_vscode_cli() {
   if command -v code >/dev/null; then command -v code; return; fi
+  local cli
+  for cli in "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" \
+             "$HOME/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"; do
+    if [ -x "$cli" ]; then echo "$cli"; return; fi
+  done
   local lru="$HOME/.vscode-server/cli/servers/lru.json" srv
   if [ -f "$lru" ]; then
     srv="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0])' "$lru" 2>/dev/null || true)"
@@ -193,4 +226,4 @@ echo
 bold "checking the installation"
 "$ROOT/bin/aaagent" doctor || true
 echo
-bold "done. Open a new terminal (or run: source ~/.bashrc), cd into a project, and run: aaagent"
+bold "done. Open a new terminal (or run: source $RC_FILE), cd into a project, and run: aaagent"
