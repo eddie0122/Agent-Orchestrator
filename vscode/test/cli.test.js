@@ -9,6 +9,9 @@ const path = require("path");
 
 const { CliError, cmdCommandLine, findAaagent, launcher } = require("../src/cli");
 
+// Windows has no execute bit, so X_OK passes for every file there.
+const HAS_EXEC_BIT = process.platform !== "win32";
+
 function tempDir(t, prefix = "aaagent-cli-") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -36,7 +39,9 @@ test("findAaagent on POSIX is unchanged", (t) => {
 
   const plain = path.join(dir, "plain");
   fs.writeFileSync(plain, "x");
-  assert.strictEqual(findAaagent(plain, "linux"), null, "not executable on POSIX");
+  if (HAS_EXEC_BIT) {
+    assert.strictEqual(findAaagent(plain, "linux"), null, "not executable on POSIX");
+  }
 
   const missing = path.join(dir, "missing");
   assert.strictEqual(findAaagent(missing, "linux"), null);
@@ -57,7 +62,9 @@ test("findAaagent on Windows accepts a file and a configured path with spaces", 
   const cmd = path.join(dir, "aaagent.cmd");
   fs.writeFileSync(cmd, "@echo off\r\n");
   assert.strictEqual(findAaagent(cmd, "win32"), cmd);
-  assert.strictEqual(findAaagent(cmd, "linux"), null, "the .cmd is not executable on POSIX");
+  if (HAS_EXEC_BIT) {
+    assert.strictEqual(findAaagent(cmd, "linux"), null, "the .cmd is not executable on POSIX");
+  }
 });
 
 test("findAaagent on Windows looks in ~/.local/bin and PATH for aaagent.cmd", (t) => {
