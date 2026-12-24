@@ -56,14 +56,6 @@ def _read_stat(pid: int) -> tuple[int, str] | None:
     return proc.read_stat(pid)
 
 
-def _read_cmdline(pid: int) -> list[str]:
-    return proc.read_cmdline(pid)
-
-
-def _read_environ(pid: int) -> dict[str, str]:
-    return proc.read_environ(pid)
-
-
 def _process_table() -> tuple[list[_Proc], bool]:
     """The live processes, and whether their environ could be read."""
     return proc.process_table()

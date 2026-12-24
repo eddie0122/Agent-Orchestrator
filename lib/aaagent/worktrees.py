@@ -197,7 +197,7 @@ def sync_into(project: Path, task, worktree: Path) -> None:
                         dirs_exist_ok=True)
 
 
-def sync_back(project: Path, task, worktree: Path, name: str) -> bool:
+def sync_back(task, worktree: Path, name: str) -> bool:
     """Copy `.aaagent/tasks/<id>/<name>` from the worktree back; whether it existed there."""
     source = _task_dir(worktree, task) / name
     if not source.is_file():

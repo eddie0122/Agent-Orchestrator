@@ -151,11 +151,6 @@ class InstallShBase(unittest.TestCase):
         git = shutil.which("git")
         self.assertIsNotNone(git, "git is required to run install.sh")
         self.make_shim("git", f"#!/bin/sh\nexec {shlex.quote(git)} \"$@\"\n")
-
-    def install_fake(self, name: str):
-        """Put a pre-installed fake assistant in the shim folder."""
-        self.make_shim(name, fake_binary(name, self.logs / f"{name}.log"))
-
     def make_curl(self, fail_urls=()):
         log = shlex.quote(str(self.logs / "curl.log"))
         lines = [

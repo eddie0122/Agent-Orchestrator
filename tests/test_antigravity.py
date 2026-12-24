@@ -20,7 +20,6 @@ os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 from aaagent import backends, cli, dispatch, models, sandbox, session, tasks, worker  # noqa: E402
 from aaagent.config import (PLANNER_THINKING, Config, infer_backend,  # noqa: E402
                             project_config_path)
-from aaagent.tasks import FlowError  # noqa: E402
 
 FAKE_OC = ROOT / "tests" / "fake_opencode.py"
 FAKE_CLAUDE = ROOT / "tests" / "fake_claude.py"

@@ -20,7 +20,6 @@ from .config import (ANTIGRAVITY_PREFIX, CLAUDE_ALIASES, PLANNER_CHOICES, PLANNE
 from .tasks import FlowError
 PLANNER = "planner"
 PLANNER_ALIASES = {"planner", "orchestrator", "claude"}
-ORCHESTRATOR = "orchestrator"
 
 # Worker names are generic slots; `add` only ever creates `workerN` names like these.
 WORKER_NAME_RE = r"^[a-z][a-z0-9_-]*$"
@@ -321,15 +320,6 @@ def pick_interactive(cfg: Config, target: str, input_fn=input, print_fn=print) -
 
 
 # -- who reviews each round ----------------------------------------------------
-
-def reviewer_choices(cfg: Config) -> list[str]:
-    """`orchestrator` (the chat reviews) and every configured worker.
-
-    Kept for the dashboard's `v` picker and the VSCode Select Reviewer: picking a worker
-    copies that worker's model into `[reviewer]`.
-    """
-    return [ORCHESTRATOR, *cfg.worker_names()]
-
 
 def reviewer_label(cfg: Config) -> str:
     """`planner (the chat reviews each round)` or `reviewer (<model>[, thinking <level>])`."""

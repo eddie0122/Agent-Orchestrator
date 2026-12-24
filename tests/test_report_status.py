@@ -1,6 +1,5 @@
 """An implement/fix report must have a valid `status:` in its frontmatter."""
 
-import os
 import sys
 import tempfile
 import unittest

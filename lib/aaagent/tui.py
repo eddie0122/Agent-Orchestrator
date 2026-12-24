@@ -73,7 +73,6 @@ KEY_PPAGE = getattr(curses, "KEY_PPAGE", 339)
 KEY_NPAGE = getattr(curses, "KEY_NPAGE", 338)
 KEY_DC = getattr(curses, "KEY_DC", 330)
 KEY_RESIZE = getattr(curses, "KEY_RESIZE", 410)
-KEY_MIN = getattr(curses, "KEY_MIN", 257)
 TYPE_NEW = "\x00type"    # picker value of "type a name…"
 # `[git] branch_mode`: label, value, and what the mode does when it is not the current one.
 BRANCH_MODE_CHOICES = [

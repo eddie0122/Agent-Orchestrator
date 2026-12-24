@@ -15,11 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 os.environ.setdefault("AAAGENT_POLL_SECONDS", "0.05")
 
-from aaagent import config, models, tasks, worker  # noqa: E402
+from aaagent import config, tasks  # noqa: E402
 from aaagent.config import (Config, project_config_path, remove_toml_section,  # noqa: E402
-                            rename_toml_section, seed_workers, set_toml_value,
-                            user_config_path)
-from aaagent.tasks import FlowError  # noqa: E402
+                            rename_toml_section)
 
 FAKE = ROOT / "tests" / "fake_opencode.py"
 DS, GLM = "opencode-go/deepseek-v4.1-flash", "opencode-go/glm-5.3-flash"

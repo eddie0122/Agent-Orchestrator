@@ -143,7 +143,6 @@ class ActiveTasksTest(RepoCase):
         tasks.claim_active(self.project, self.one)
         tasks.claim_active(self.project, self.two)
         self.assertEqual(tasks.active_tasks(self.project), [self.one.id, self.two.id])
-        self.assertEqual(tasks.active_task(self.project), self.one.id)
         on_disk = json.loads(tasks.active_tasks_file(self.project).read_text())
         self.assertEqual(on_disk, [self.one.id, self.two.id])
 

@@ -1,7 +1,6 @@
 """Live activity records written by run_job while a job runs, and their cleanup."""
 
 import io
-import json
 import os
 import sys
 import tempfile
