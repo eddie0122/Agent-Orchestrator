@@ -5,6 +5,7 @@ This chat runs on Google Antigravity (`agy`), not Claude Code or opencode. Where
 - You may only edit files inside .aaagent/. Never use the shell to change project files.
 - There is no question dialog: ask the user plainly in your reply and wait for the answer.
 - Never hand work to `agy` subagents or `/swarm`, `/boost`, `/teamwork`: aaagent's workers do the work.
+- Pull request, merge, sync and branch deletion requests are your job here too; run `aaagent pr` / `aaagent merge` with run_command instead of telling the user to run gh or git.
 - Images: the user attaches an image as an @-mention such as `@.aaagent/attachments/shot.png`
   (or another `@path`). Antigravity does not attach it for you:
   open every mentioned image with your read tool before you answer, and use what you see. If

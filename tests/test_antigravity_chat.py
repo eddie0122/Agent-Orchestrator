@@ -439,9 +439,15 @@ class AntigravityChatTest(unittest.TestCase):
         from contextlib import redirect_stdout
         out = io.StringIO()
         cwd = Path.cwd()
+        home = Path(self.tmp.name) / "home"
+        agents = home / ".config" / "opencode" / "agents"
+        agents.mkdir(parents=True)
+        for name in ("aaagent-worker", "aaagent-committer", "aaagent-reviewer"):
+            (agents / f"{name}.md").write_text("agent\n")
         os.chdir(self.project)
         try:
-            with mock.patch.object(cli.subprocess, "run", side_effect=fake_run), \
+            with mock.patch.dict(os.environ, {"HOME": str(home)}), \
+                    mock.patch.object(cli.subprocess, "run", side_effect=fake_run), \
                     mock.patch.object(cli.shutil, "which", side_effect=lambda n:
                                       "/usr/bin/git" if n == "git" else (
                                           str(ROOT / "tests" / "fake_opencode.py")

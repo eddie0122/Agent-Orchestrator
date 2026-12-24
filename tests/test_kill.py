@@ -45,6 +45,16 @@ def cmdline_of(pid: int) -> list[str]:
     return proc.read_cmdline(pid)
 
 
+def python_keeping_argv0() -> str:
+    """The interpreter that keeps argv[0] as passed (macOS framework stubs re-exec Python.app)."""
+    if sys.platform == "darwin":
+        framework = (Path(sys.base_prefix) / "Resources" / "Python.app" /
+                     "Contents" / "MacOS" / "Python")
+        if framework.is_file():
+            return str(framework)
+    return sys.executable
+
+
 CAN_READ_PROCESS = (proc.read_stat(os.getpid()) is not None
                     and bool(proc.read_environ(os.getpid())))
 
@@ -256,11 +266,13 @@ class KillTest(unittest.TestCase):
             "time.sleep(60)\n"
         )
         server = subprocess.Popen(["tmux: server", "-c", server_code],
-                                  executable=sys.executable, env=self.env(),
+                                  executable=python_keeping_argv0(), env=self.env(),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL)
         self.procs.append(server)
         self.ready(server, self.env())
+        self.assertEqual(cmdline_of(server.pid)[0], "tmux: server",
+                         "the fake tmux server must keep argv[0]")
         child_pid = self.await_child(child_pid_file)
 
         found, spared = killer.find_targets(self.project)

@@ -64,7 +64,7 @@ def new_chat_pending_file(project: Path) -> Path:
 
 
 def pr_lock_file(project: Path) -> Path:
-    """The lock that keeps two `aaagent pr` / `aaagent branch-done` runs apart."""
+    """The lock that keeps two `aaagent pr` / `aaagent merge` / `aaagent branch-done` runs apart."""
     return tasks.agent_dir(project) / "pr.lock"
 
 
@@ -73,7 +73,7 @@ _pr_lock_state = threading.local()
 
 @contextmanager
 def pr_lock(project: Path):
-    """Serialise `aaagent pr` and `aaagent branch-done`: `flock` across processes.
+    """Serialise `aaagent pr`, `aaagent merge` and `aaagent branch-done`: `flock` across processes.
 
     Re-entrant in one thread (because `retry_pr` calls `finish`). Unlike a blocking lock, a
     second run is refused at once: waiting forever would hide the conflict from the user.
@@ -93,8 +93,8 @@ def pr_lock(project: Path):
             compat.try_lock(fh)
         except BlockingIOError:
             raise tasks.FlowError(
-                "another `aaagent pr` or `aaagent branch-done` is already running for this "
-                "project; wait for it to finish") from None
+                "another `aaagent pr`, `aaagent merge` or `aaagent branch-done` is already "
+                "running for this project; wait for it to finish") from None
         _pr_lock_state.depth = 1
         try:
             yield
@@ -759,6 +759,247 @@ def retry_pr(project: Path, cfg: Config) -> list[str]:
         lines = open_pr(project, record)  # outside the lock: it may talk to the network
         _save_json(path, record)
         return lines
+
+
+# -- merging -------------------------------------------------------------------
+
+def _git_net(project: Path, *args: str) -> tuple[bool, str]:
+    """Run a git command with the push environment and a timeout; (ok, output or error)."""
+    env = {**_pr_env(), **gitutil.git_env(project),
+           "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}
+    try:
+        proc = subprocess.run(["git", *args], cwd=project, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=PUSH_TIMEOUT_SECONDS, env=env)
+    except subprocess.TimeoutExpired:
+        return False, f"git {' '.join(args)} timed out after {PUSH_TIMEOUT_SECONDS} s"
+    except OSError as exc:
+        return False, str(exc)
+    if proc.returncode != 0:
+        detail = (proc.stderr.strip() or proc.stdout.strip()
+                  or f"git {' '.join(args)} exited {proc.returncode}")
+        return False, detail
+    return True, proc.stdout
+
+
+def _gh_call(gh: str, project: Path, args: list[str]) -> tuple[bool, str, str]:
+    """Run gh without a terminal; (ok, stdout, error message). stderr never mixes into stdout."""
+    try:
+        proc = subprocess.run([gh, *args], cwd=project, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=GH_TIMEOUT_SECONDS,
+                              env=_pr_env())
+    except subprocess.TimeoutExpired:
+        return False, "", f"gh timed out after {GH_TIMEOUT_SECONDS} s"
+    except OSError as exc:
+        return False, "", str(exc)
+    if proc.returncode != 0:
+        detail = (proc.stderr.strip() or proc.stdout.strip()
+                  or f"gh exited {proc.returncode}")
+        return False, proc.stdout, detail
+    return True, proc.stdout, ""
+
+
+def _pr_view(gh: str, project: Path, pr_url: str) -> dict:
+    """The pull request's fields from `gh pr view`; FlowError on any failure."""
+    ok, out, detail = _gh_call(
+        gh, project,
+        ["pr", "view", pr_url, "--json",
+         "state,isDraft,headRefOid,headRefName,baseRefName,statusCheckRollup"])
+    if not ok:
+        raise tasks.FlowError(f"could not read pull request {pr_url}: {detail}")
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        message = out.strip() or "gh printed nothing"
+        raise tasks.FlowError(
+            f"could not read pull request {pr_url}: gh printed invalid JSON: {message}") from None
+    if not isinstance(data, dict):
+        raise tasks.FlowError(f"could not read pull request {pr_url}: gh printed invalid JSON")
+    return data
+
+
+def _check_problems(checks) -> tuple[list[str], list[str]]:
+    """(failed, running) check names from a pull request's statusCheckRollup."""
+    failed: list[str] = []
+    running: list[str] = []
+    if not isinstance(checks, list):
+        return failed, running
+    for check in checks:
+        if not isinstance(check, dict):
+            continue
+        if "name" in check or check.get("__typename") == "CheckRun":
+            name = str(check.get("name") or "check")
+            status = str(check.get("status") or "").upper()
+            conclusion = str(check.get("conclusion") or "").upper()
+            if status != "COMPLETED":
+                running.append(name)
+            elif conclusion not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+                failed.append(name)
+        else:
+            name = str(check.get("context") or "check")
+            state = str(check.get("state") or "").upper()
+            if state == "SUCCESS":
+                continue
+            if state in ("PENDING", "EXPECTED"):
+                running.append(name)
+            else:
+                failed.append(name)
+    return failed, running
+
+
+def _local_tip(project: Path, branch: str) -> str | None:
+    """The local branch's commit, or None when the branch does not exist."""
+    ok, out = _git_net(project, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")
+    return out.strip() if ok else None
+
+
+def merge_pr(project: Path, cfg: Config, method: str = "merge",
+             force: bool = False) -> tuple[list[str], bool]:
+    """`aaagent merge`: merge the last pull request, sync the base and delete the branch.
+
+    Returns (lines, ok); ok is False when the merge is only queued or a cleanup step left
+    something behind. Never forces a merge of local commits that are not in the pull request,
+    never overwrites a diverged base branch, and never deletes a branch whose tip is not the
+    pull request's head.
+    """
+    if cfg.branch_mode == "none":
+        raise tasks.FlowError("this project runs without git (branch_mode = none): there is no "
+                              "branch or pull request")
+    if method not in ("merge", "squash", "rebase"):
+        raise tasks.FlowError(f"unknown merge method '{method}'")
+    with pr_lock(project):
+        if open_batch(project) is not None:
+            raise tasks.FlowError("a branch is still open: run `aaagent pr` first")
+        active = tasks.active_tasks(project)
+        if active:
+            raise tasks.FlowError(
+                f"tasks are still active: {', '.join(active)}; wait for them to be committed or "
+                f"abandon them first")
+        with tasks.active_lock(project):
+            files = _closed_files(project)
+            path = files[-1] if files else None
+            record = _load_json(path) if path else None
+        if path is None or record is None:
+            raise tasks.FlowError("no finished branch to merge a pull request for")
+        pr_url = str(record.get("pr_url") or "")
+        if not pr_url:
+            raise tasks.FlowError("the last branch has no pull request: run `aaagent pr` first")
+        gh = os.environ.get("AAAGENT_GH") or shutil.which("gh")
+        if not gh:
+            raise tasks.FlowError("the GitHub CLI (gh) was not found")
+        data = _pr_view(gh, project, pr_url)
+        state = str(data.get("state") or "").upper()
+        branch = str(data.get("headRefName") or record.get("branch") or "")
+        base = str(data.get("baseRefName") or record.get("base") or "main")
+        head = str(data.get("headRefOid") or "")
+        if state == "CLOSED":
+            raise tasks.FlowError(
+                f"pull request {pr_url} is closed without being merged; nothing was deleted")
+        if state == "OPEN":
+            if data.get("isDraft"):
+                raise tasks.FlowError(
+                    f"pull request {pr_url} is a draft; mark it ready for review first")
+            if not head:
+                raise tasks.FlowError(f"gh did not report the head commit of {pr_url}")
+            local = _local_tip(project, branch)
+            if local is not None and local != head:
+                raise tasks.FlowError(
+                    f"local branch {branch} is at {local[:7]}, not at the pull request's "
+                    f"{head[:7]}: its commits are not in the pull request")
+            failed, running = _check_problems(data.get("statusCheckRollup"))
+            if not force and (failed or running):
+                problems = []
+                if failed:
+                    problems.append(f"failed: {', '.join(failed)}")
+                if running:
+                    problems.append(f"still running: {', '.join(running)}")
+                raise tasks.FlowError(
+                    f"the checks for {pr_url} are not green ({'; '.join(problems)}); ask the "
+                    f"user, then run `aaagent merge --force` to merge anyway")
+            merged_ok, _out, detail = _gh_call(
+                gh, project,
+                ["pr", "merge", pr_url, f"--{method}", "--match-head-commit", head])
+            if not merged_ok:
+                raise tasks.FlowError(f"could not merge {pr_url}: {detail}")
+            data = _pr_view(gh, project, pr_url)
+            state = str(data.get("state") or "").upper()
+            if state != "MERGED":
+                return ([f"the merge of {pr_url} into {base} is queued or pending; run "
+                         f"`aaagent merge` again later"], False)
+        elif state != "MERGED":
+            raise tasks.FlowError(
+                f"unexpected pull request state {state or 'unknown'} for {pr_url}")
+        record["merged"] = True
+        _save_json(path, record)
+        lines = [f"merged {pr_url} into {base}"]
+        ok = True
+        fetched, detail = _git_net(project, "fetch", "origin", base)
+        if not fetched:
+            lines.append(f"could not fetch origin/{base}: {detail}; "
+                         f"kept {branch} (local and origin)")
+            return lines, False
+        if branch != base and current_branch(project) == branch:
+            switch_record = {"branch": branch, "base": base}
+            lines += _switch_back(project, switch_record)
+            if current_branch(project) == branch:
+                lines.append(f"kept {branch} (local and origin): the checkout is still on "
+                             f"{branch}")
+                return lines, False
+        if current_branch(project) == base:
+            synced, detail = _git_net(project, "merge", "--ff-only",
+                                      f"refs/remotes/origin/{base}")
+        else:
+            synced, detail = _git_net(project, "fetch", "origin", f"{base}:{base}")
+        if synced:
+            lines.append(f"{base} is up to date with origin/{base}")
+        else:
+            lines.append(f"could not update {base} to origin/{base}: {detail}")
+            ok = False
+        if branch == base:
+            return lines, ok
+        local = _local_tip(project, branch)
+        if local is None:
+            pass
+        elif local == head:
+            deleted, detail = _git_net(project, "branch", "-D", branch)
+            if deleted:
+                lines.append(f"deleted {branch} (local)")
+            else:
+                lines.append(f"could not delete local branch {branch}: {detail}")
+                ok = False
+        else:
+            lines.append(f"kept {branch} (local): its tip {local[:7]} is not at the pull "
+                         f"request's {head[:7]}")
+            ok = False
+        listed, out = _git_net(project, "ls-remote", "--heads", "origin",
+                               f"refs/heads/{branch}")
+        if not listed:
+            lines.append(f"could not check origin for branch {branch}: {out}")
+            ok = False
+            return lines, ok
+        remote_sha = ""
+        for line_text in out.splitlines():
+            parts = line_text.split()
+            if len(parts) >= 2 and parts[1] == f"refs/heads/{branch}":
+                remote_sha = parts[0]
+                break
+        if not remote_sha:
+            _git_net(project, "update-ref", "-d", f"refs/remotes/origin/{branch}")
+        elif remote_sha == head:
+            pushed, detail = _git_net(
+                project, "push",
+                f"--force-with-lease=refs/heads/{branch}:{head}", "origin",
+                f":refs/heads/{branch}")
+            if pushed:
+                lines.append(f"deleted {branch} (origin)")
+                _git_net(project, "update-ref", "-d", f"refs/remotes/origin/{branch}")
+            else:
+                lines.append(f"could not delete {branch} on origin: {detail}")
+                ok = False
+        else:
+            lines.append(f"kept {branch} on origin: its tip {remote_sha[:7]} is not at the "
+                         f"pull request's {head[:7]}")
+            ok = False
+        return lines, ok
 
 
 # -- status --------------------------------------------------------------------
