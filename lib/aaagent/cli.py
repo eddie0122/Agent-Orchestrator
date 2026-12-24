@@ -1002,7 +1002,7 @@ def cmd_doctor(args) -> int:
         else:
             macos = sandbox.is_macos()
             claude_workers, opencode_workers = _sandbox_backends(cfg)
-            if not macos or opencode_workers:
+            if opencode_workers or (claude_workers and not macos):
                 bwrap = shutil.which("bwrap")
                 good &= _check(bool(bwrap), "bwrap (sandbox)", sandbox.bwrap_install_hint())
                 if bwrap:
@@ -1012,7 +1012,7 @@ def cmd_doctor(args) -> int:
                         "bwrap can create a sandbox",
                         "unprivileged user namespaces may be disabled "
                         "(sysctl kernel.unprivileged_userns_clone=1) or blocked by AppArmor")
-            else:
+            elif macos and claude_workers:
                 _check(True, "Claude Code sandbox (macOS: no bubblewrap or socat needed)")
             if claude_workers and not macos:
                 good &= _check(bool(shutil.which("socat")), "socat (Claude Code sandbox)",

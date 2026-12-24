@@ -572,11 +572,16 @@ class AntigravityTest(unittest.TestCase):
         self.assertEqual(data["workers"][0]["backend"], "antigravity")
         self.assertEqual(data["review"]["backend"], "antigravity")
 
-    def doctor(self, *, agy=str(FAKE_AGY), sandbox_on=False):
+    def doctor(self, *, agy=str(FAKE_AGY), sandbox_on=False, macos=False):
         calls: list[list[str]] = []
         paths = {"git": "/usr/bin/git", "opencode": str(FAKE_OC)}
         if agy:
             paths["agy"] = agy
+        home = Path(self.tmp.name) / "home"
+        agents = home / ".config" / "opencode" / "agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        for name in ("aaagent-worker", "aaagent-committer", "aaagent-reviewer"):
+            (agents / f"{name}.md").write_text("agent\n")
 
         def fake_run(argv, *args, **kwargs):
             argv = list(argv)
@@ -600,11 +605,13 @@ class AntigravityTest(unittest.TestCase):
             return subprocess.CompletedProcess(argv, code, stdout=stdout, stderr="")
 
         out = io.StringIO()
-        with mock.patch.object(cli.subprocess, "run", side_effect=fake_run), \
+        with mock.patch.dict(os.environ, {"HOME": str(home)}), \
+                mock.patch.object(cli.subprocess, "run", side_effect=fake_run), \
                 mock.patch.object(cli.shutil, "which", side_effect=lambda n: paths.get(n)), \
                 mock.patch.object(cli.session, "find_claude", return_value=None), \
                 mock.patch.object(cli.backends, "worker_claude", return_value=None), \
                 mock.patch.object(cli.backends, "is_macos", return_value=False), \
+                mock.patch.object(cli.sandbox, "is_macos", return_value=macos), \
                 redirect_stdout(out):
             code = cli.cmd_doctor(None)
         return code, out.getvalue(), calls
@@ -624,6 +631,19 @@ class AntigravityTest(unittest.TestCase):
         self.assertNotIn("socat (Claude Code sandbox)", out)
         self.assertEqual(sum(1 for c in calls if "login" in c), 1)
         self.assertEqual(sum(1 for c in calls if c == [str(FAKE_AGY), "models"]), 1)
+
+    def test_doctor_antigravity_only_sandbox_needs_no_bwrap_or_socat(self):
+        self.config(f'[orchestrator]\nmodel = "{NEON}"\n'
+                    f'[workers.worker1]\nmodel = "{NEON}"\n'
+                    f'[reviewer]\nmodel = "{NEON_LOW}"\n'
+                    f'[workers]\nsandbox = "on"\n')
+        for macos in (False, True):
+            with self.subTest(macos=macos):
+                code, out, _ = self.doctor(macos=macos)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("bwrap (sandbox)", out)
+                self.assertNotIn("socat", out)
+                self.assertNotIn("Claude Code sandbox", out)
 
     def test_doctor_fails_on_login_and_unknown_slug_and_missing_agy(self):
         self.config(f'[orchestrator]\nmodel = "{DS}"\n'

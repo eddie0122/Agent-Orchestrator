@@ -329,6 +329,7 @@ class WindowsKillTreeTest(unittest.TestCase):
                                   side_effect=subprocess.TimeoutExpired(["taskkill"], 15)):
             compat.kill_tree(1234)
 
+    @unittest.skipUnless(hasattr(os, "killpg"), "needs os.killpg")
     def test_posix_signal_follows_force(self):
         with mock.patch.object(compat, "is_windows", return_value=False), \
                 mock.patch.object(compat.os, "killpg") as killpg:

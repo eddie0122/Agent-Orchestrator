@@ -102,7 +102,7 @@ class LauncherUtf8Test(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True), \
                 mock.patch.object(self.launcher.subprocess, "call") as call:
             self.assertIsNone(self.launcher.ensure_utf8(win32=False, utf8_mode=0))
-        self.assertNotIn("PYTHONUTF8", os.environ)
+            self.assertNotIn("PYTHONUTF8", os.environ)
         call.assert_not_called()
 
     def test_windows_reruns_itself_with_utf8_when_not_in_utf8_mode(self):
@@ -284,6 +284,8 @@ class WorkerWindowsTest(unittest.TestCase):
                         fake = mock.Mock(pid=88, stdout=io.StringIO())
                         fake.wait.return_value = 0
                         with mock.patch.object(compat, "is_windows", return_value=win32), \
+                                mock.patch.object(backends, "worker_claude",
+                                                  return_value="claude"), \
                                 mock.patch.object(worker.subprocess, "Popen",
                                                   return_value=fake) as popen, \
                                 redirect_stdout(io.StringIO()):
@@ -652,7 +654,8 @@ class KillerWindowsTest(unittest.TestCase):
             ("signal", 30, signal.SIGTERM),
             ("wait", {30}, 1.0),
         ])
-        self.assertNotIn(signal.SIGKILL, [e[2] for e in events if e[0] == "signal"])
+        self.assertNotIn(getattr(signal, "SIGKILL", 9),
+                         [e[2] for e in events if e[0] == "signal"])
         self.assertEqual({t.pid for t in result.killed}, {10, 20, 30})
         self.assertEqual(result.survivors, [])
 
