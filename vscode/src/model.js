@@ -851,13 +851,13 @@ function projectRelative(project, file, platform = process.platform) {
 }
 
 module.exports = {
-  visibleTasks, taskSummary, taskIcon, taskItem, fileItem, workerItem, statusBar, transitions,
+  visibleTasks, taskSummary, taskItem, fileItem, workerItem, statusBar, transitions,
   isBusy, bracketedPaste, mention, short, isFinal, modelTargets, modelChoices,
   thinkingTargets, thinkingChoices, reviewerChoices, workersDescription, ago, sessionItem,
   sessionChoices, plannerItem, reviewerItem, plannerReviews, addWorkerChoices,
   reviewRoundsItem, reviewRoundsChoices, parseReviewRounds,
   sandboxItem, sandboxChoices,
-  BRANCH_MODES, gitItem, branchModeChoices,
-  IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_FILE_BYTES, sniffImage, attachmentName, fileAttachmentName,
+  gitItem, branchModeChoices,
+  MAX_IMAGE_BYTES, MAX_FILE_BYTES, sniffImage, attachmentName, fileAttachmentName,
   isImagePath, localUriPath, samePath, pathWithin, projectRelative, duration, QUIET_WARN_SECONDS,
 };

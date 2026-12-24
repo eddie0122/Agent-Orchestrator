@@ -209,4 +209,4 @@ class Terminals {
   }
 }
 
-module.exports = { Terminals, CHAT_NAME, workerName };
+module.exports = { Terminals, workerName };
