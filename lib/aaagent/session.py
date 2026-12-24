@@ -468,13 +468,6 @@ def last_chat(project: Path, backend: str | None = None) -> str | None:
     return _usable(record, backend) or _usable(record.get("previous"), backend)
 
 
-def previous_chat(project: Path, backend: str | None = None) -> str | None:
-    """Session id of the chat before the one that is open now."""
-    if backend is None:
-        backend = Config.load(project).planner_backend
-    return _usable(_chat_record(project).get("previous"), backend)
-
-
 def session_env(project: Path) -> dict:
     """The env for the chat: in No Git mode GIT_DIR/GIT_WORK_TREE point at the shadow."""
     env = gitutil.git_env(project)

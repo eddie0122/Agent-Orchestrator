@@ -119,7 +119,6 @@ class OpenCodeChatTest(unittest.TestCase):
         self.assertEqual(record["session_id"], second_id)
         self.assertEqual(record["previous"]["session_id"], first_id)
         self.assertEqual(record["previous"]["backend"], "opencode")
-        self.assertEqual(session.previous_chat(self.project), first_id)
 
     def test_opencode_not_found_is_a_clear_error(self):
         self.use_opencode()
@@ -223,7 +222,6 @@ class OpenCodeChatTest(unittest.TestCase):
         }))
         self.use_opencode()
         self.assertIsNone(session.last_chat(self.project))
-        self.assertIsNone(session.previous_chat(self.project))
         self.assertEqual(session.last_chat(self.project, "claude"), CLAUDE_ID,
                          "the Claude entry is still valid for a Claude chat")
 
@@ -235,7 +233,6 @@ class OpenCodeChatTest(unittest.TestCase):
         }))
         self.config("")
         self.assertIsNone(session.last_chat(self.project))
-        self.assertIsNone(session.previous_chat(self.project))
         self.assertEqual(session.last_chat(self.project, "opencode"),
                          "ses_aaagent20261204100000_abcdef")
 

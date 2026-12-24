@@ -610,12 +610,6 @@ def active_tasks(project: Path) -> list[str]:
         return keep
 
 
-def active_task(project: Path) -> str | None:
-    """The first active task id; kept for callers that only know the single-task world."""
-    ids = active_tasks(project)
-    return ids[0] if ids else None
-
-
 def claim_active(project: Path, task: Task) -> None:
     """Mark the task as running here, if no other active task's files: overlap it."""
     scope = task.checked_scope()

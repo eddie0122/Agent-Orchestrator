@@ -111,7 +111,7 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(state["status"], "committed")
         self.assertNotEqual(self.git("rev-parse", "HEAD").strip(), head0)
         self.assertNotIn(".aaagent", self.git("show", "--name-only", "HEAD"))
-        self.assertIsNone(tasks.active_task(self.project))
+        self.assertEqual(tasks.active_tasks(self.project), [])
         agents = [c[c.index("--agent") + 1] for c in self.calls()]
         self.assertEqual(agents, ["aaagent-worker", "aaagent-committer"])
         with self.assertRaises(FlowError):
@@ -338,7 +338,10 @@ class FlowTest(unittest.TestCase):
         self.assertIsNone(session.last_chat(self.project), "no transcript on disk yet")
         transcript.write_text("{}\n")
         self.assertEqual(session.last_chat(self.project), "s2")
-        self.assertEqual(session.previous_chat(self.project), "s1")
+        chat.write_text(json.dumps({"session_id": "s3",
+                                    "transcript_path": str(Path(self.tmp.name) / "missing.jsonl"),
+                                    "previous": {"session_id": "s1", "transcript_path": str(transcript)}}))
+        self.assertEqual(session.last_chat(self.project), "s1")
         chat.write_text("not json")
         self.assertIsNone(session.last_chat(self.project))
 

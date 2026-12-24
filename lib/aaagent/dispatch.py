@@ -794,7 +794,7 @@ def _finalize(project: Path, task: Task, cfg: Config, job: dict, result: dict) -
         # The job wrote its report or review inside the worktree: bring it back before the
         # checks below look for it in the main task folder.
         cwd = Path(job["cwd"]) if job.get("cwd") else workdir
-        worktrees.sync_back(project, task, cwd,
+        worktrees.sync_back(task, cwd,
                             f"review-{rnd}.md" if phase == "review" else f"report-{rnd}.md")
 
     error = result.get("error") if result.get("status") != "ok" else None

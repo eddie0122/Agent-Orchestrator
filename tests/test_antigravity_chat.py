@@ -286,7 +286,6 @@ class AntigravityChatTest(unittest.TestCase):
         self.assertEqual(record["previous"]["session_id"], "agy:" + CONV)
         self.assertEqual(record["previous"]["backend"], "antigravity")
         self.assertEqual(session.last_chat(self.project), "agy:" + other)
-        self.assertEqual(session.previous_chat(self.project), "agy:" + CONV)
 
         # Running SessionStart and PreInvocation for the same id must not move it to previous.
         self.hook("record", {"hookEventName": "SessionStart", "conversationId": other})

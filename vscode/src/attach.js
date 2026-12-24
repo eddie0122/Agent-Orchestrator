@@ -305,4 +305,4 @@ class AttachPanel {
 
 AttachPanel.current = null;
 
-module.exports = { AttachPanel, saveAttachment, saveFile, checkImage, attachmentsDir, html };
+module.exports = { AttachPanel, saveFile, html };

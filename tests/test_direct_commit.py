@@ -136,7 +136,7 @@ class DirectCommitFlowTest(DirectCommitCase):
         self.assertEqual(self.git("log", "-1", "--format=%b").strip(),
                          "- append the model name\n- keep it short")
         self.assertNotIn("aaagent-committer", self.agents())
-        self.assertIsNone(tasks.active_task(self.project))
+        self.assertEqual(tasks.active_tasks(self.project), [])
         committed = [e for e in state["history"] if e["event"] == "committed"]
         self.assertEqual(committed[-1]["worker"], "aaagent")
         self.assertIn("✓ committed by aaagent:", out)

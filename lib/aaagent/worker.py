@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 
 from . import backends, compat, gitutil, sandbox
-from .backends import BOLD, DIM, GREEN, RED, RESET, color_enabled, paint
+from .backends import BOLD, GREEN, RED, paint
 from .config import REVIEWER, Config, infer_backend
 
 POLL_SECONDS = 1.0

@@ -216,11 +216,6 @@ def full_diff(project: Path, base: str | None, paths: list[str] | None = None) -
     return out
 
 
-def log_since(project: Path, base: str | None) -> str:
-    rng = f"{base}..HEAD" if base else "HEAD"
-    return git(project, "log", "--oneline", rng, check=False).strip()
-
-
 def ensure_excluded(project: Path) -> None:
     """Add .aaagent/ to .git/info/exclude so it is never committed."""
     git_dir = Path(git(project, "rev-parse", "--git-dir").strip())
