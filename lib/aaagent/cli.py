@@ -26,7 +26,7 @@ from .tasks import FlowError
 COMMANDS = {"start", "ui", "worker", "workers", "new", "dispatch", "wait", "status", "diff", "logs",
             "stop", "kill", "abandon", "attach", "fetch-local", "doctor", "version", "help", "model",
             "thinking", "sessions", "reviewer", "review-rounds", "sandbox", "branch-mode", "pr",
-            "branch-done"}
+            "merge", "branch-done"}
 # Options of `start` that also work without the word: `aaagent -c`.
 START_FLAGS = {"-c", "--continue", "--resume", "--no-tmux", "--no-workers", "--model", "--session"}
 
@@ -274,6 +274,16 @@ def cmd_pr(args) -> int:
     print("\n".join(lines))
     closed = branching.last_closed(project)
     return 0 if closed and closed.get("pr_url") else 1
+
+
+def cmd_merge(args) -> int:
+    """`aaagent merge`: merge the last pull request, sync the base and delete the branch."""
+    project = project_root()
+    cfg = Config.load(project)
+    method = "squash" if args.squash else ("rebase" if args.rebase else "merge")
+    lines, ok = branching.merge_pr(project, cfg, method=method, force=args.force)
+    print("\n".join(lines))
+    return 0 if ok else 1
 
 
 def cmd_branch_done(args) -> int:
@@ -1233,6 +1243,17 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("pr", help="finish the open branch: push it, open its pull request and "
                                   "switch back to the base branch (or retry the last failed one)")
     s.set_defaults(func=cmd_pr)
+
+    s = sub.add_parser("merge", help="merge the last pull request, fast-forward the base branch "
+                                     "and delete the branch locally and on origin "
+                                     "(default: a merge commit)")
+    group = s.add_mutually_exclusive_group()
+    group.add_argument("--squash", action="store_true", help="squash the commits into one")
+    group.add_argument("--rebase", action="store_true", help="rebase the commits onto the base "
+                                                             "branch")
+    s.add_argument("--force", action="store_true",
+                   help="merge although checks fail or are still running")
+    s.set_defaults(func=cmd_merge)
 
     s = sub.add_parser("branch-done", help="finish the open branch without pushing and switch "
                                            "back to the base branch")
