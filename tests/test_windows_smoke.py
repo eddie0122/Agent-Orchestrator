@@ -28,6 +28,9 @@ class WindowsSmokeTest(unittest.TestCase):
         self.project = self.tmp / "proj"
         self.daemon_pid = None
         self._env = dict(os.environ)
+        # A worker started here must act on the temporary project, not on the
+        # real project an enclosing aaagent chat names via AAAGENT_PROJECT.
+        os.environ.pop("AAAGENT_PROJECT", None)
         os.environ["AAAGENT_POLL_SECONDS"] = "0.2"
         os.environ["AAAGENT_USER_CONFIG"] = str(self.tmp / "no.toml")
         os.environ["NO_COLOR"] = "1"
@@ -129,6 +132,17 @@ class WindowsSmokeTest(unittest.TestCase):
         procs, has_environ = proc.process_table()
         self.assertFalse(has_environ)
         self.assertIn(os.getpid(), [p.pid for p in procs])
+
+    def test_process_table_reads_non_ascii_command_line(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)",
+                                  "한글 → é"])
+        try:
+            self.assertIn("한글 → é", proc.read_cmdline(child.pid))
+            procs, _has_environ = proc.process_table()
+            self.assertIn(child.pid, [p.pid for p in procs])
+        finally:
+            compat.kill_tree(child.pid)
+            child.wait(timeout=10)
 
     def test_start_background_and_stop(self):
         self.project.mkdir()

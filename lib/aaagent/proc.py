@@ -108,19 +108,23 @@ def split_windows_command(text: str) -> list[str]:
 
 def _windows_query(filter_pid: int | None = None) -> list[dict] | None:
     """Rows from `Get-CimInstance Win32_Process`, or None on any failure."""
-    query = ("Get-CimInstance Win32_Process"
+    query = ("[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
+             + "Get-CimInstance Win32_Process"
              + (f' -Filter "ProcessId={int(filter_pid)}"' if filter_pid is not None else "")
              + " | Select-Object ProcessId,ParentProcessId,CommandLine,Name"
              + " | ConvertTo-Json -Compress")
     try:
+        # CREATE_NO_WINDOW gives PowerShell its own hidden console, so setting
+        # its output encoding does not change the code page of the user's terminal.
         done = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
-            capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+            capture_output=True, encoding="utf-8", errors="replace",
+            creationflags=compat.CREATE_NO_WINDOW, timeout=15, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode != 0:
         return None
-    text = done.stdout.strip()
+    text = (done.stdout or "").strip()
     if not text:
         return []
     try:
