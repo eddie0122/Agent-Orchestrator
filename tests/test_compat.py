@@ -425,10 +425,14 @@ class WindowsProcTest(unittest.TestCase):
         self.assertIn("-NoProfile", argv)
         self.assertIn("-NonInteractive", argv)
         query = argv[-1]
+        self.assertIn("[Console]::OutputEncoding", query)
         self.assertIn("Get-CimInstance Win32_Process", query)
         self.assertIn("Select-Object ProcessId,ParentProcessId,CommandLine,Name", query)
         self.assertIn("ConvertTo-Json -Compress", query)
         self.assertEqual(proc.subprocess.run.call_args.kwargs.get("timeout"), 15)
+        self.assertEqual(proc.subprocess.run.call_args.kwargs.get("encoding"), "utf-8")
+        self.assertEqual(proc.subprocess.run.call_args.kwargs.get("creationflags"),
+                         compat.CREATE_NO_WINDOW)
 
     def test_process_table_accepts_a_single_object(self):
         row = {"ProcessId": 7, "ParentProcessId": 3,
@@ -445,6 +449,7 @@ class WindowsProcTest(unittest.TestCase):
     def test_process_table_failures_give_empty(self):
         cases = [
             {"stdout": "not json"},
+            {"stdout": None, "returncode": 0},
             {"stdout": "", "returncode": 1},
             {"stdout": "", "side_effect": OSError("no powershell")},
             {"stdout": "", "side_effect": subprocess.TimeoutExpired(["powershell"], 15)},
