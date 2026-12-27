@@ -30,6 +30,19 @@ function Find-CodeCmd {
   if ($env:ProgramFiles) {
     $Candidates += (Join-Path $env:ProgramFiles 'Microsoft VS Code\bin\code.cmd')
   }
+  # The VSCode installer records a custom install folder in its uninstall key.
+  $UninstallRoots = @(
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+  )
+  foreach ($UninstallRoot in $UninstallRoots) {
+    foreach ($Key in @(Get-ChildItem -LiteralPath $UninstallRoot -ErrorAction SilentlyContinue)) {
+      if ("$($Key.GetValue('DisplayName'))" -notlike 'Microsoft Visual Studio Code*') { continue }
+      $Location = "$($Key.GetValue('InstallLocation'))".Trim().Trim('"')
+      if ($Location -ne '') { $Candidates += (Join-Path $Location 'bin\code.cmd') }
+    }
+  }
   foreach ($Candidate in $Candidates) {
     if (Test-Path -LiteralPath $Candidate -PathType Leaf) { return $Candidate }
   }

@@ -109,6 +109,19 @@ function Find-CodeCmd {
   if ($env:ProgramFiles) {
     $Candidates += (Join-Path $env:ProgramFiles 'Microsoft VS Code\bin\code.cmd')
   }
+  # The VSCode installer records a custom install folder in its uninstall key.
+  $UninstallRoots = @(
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+  )
+  foreach ($UninstallRoot in $UninstallRoots) {
+    foreach ($Key in @(Get-ChildItem -LiteralPath $UninstallRoot -ErrorAction SilentlyContinue)) {
+      if ("$($Key.GetValue('DisplayName'))" -notlike 'Microsoft Visual Studio Code*') { continue }
+      $Location = "$($Key.GetValue('InstallLocation'))".Trim().Trim('"')
+      if ($Location -ne '') { $Candidates += (Join-Path $Location 'bin\code.cmd') }
+    }
+  }
   foreach ($Candidate in $Candidates) {
     if (Test-Path -LiteralPath $Candidate -PathType Leaf) { return $Candidate }
   }
@@ -162,9 +175,14 @@ Ok "git found"
 
 Step "choose coding assistants"
 # Google's Windows installer puts agy.exe in %LOCALAPPDATA%\agy\bin; the native
-# Claude installer puts claude.exe in $BinDir. Add both before detecting anything.
+# Claude installer puts claude.exe in $BinDir, and npm puts opencode.cmd in
+# %APPDATA%\npm. Add all three before detecting anything.
 if ($env:LOCALAPPDATA) { Prepend-ProcessPath (Join-Path $env:LOCALAPPDATA 'agy\bin') }
 Prepend-ProcessPath $BinDir
+if ($env:APPDATA) {
+  $NpmDir = Join-Path $env:APPDATA 'npm'
+  if (Test-Path -LiteralPath $NpmDir -PathType Container) { Prepend-ProcessPath $NpmDir }
+}
 $Installed = @(Get-InstalledAssistants)
 $InstalledList = ($Installed -join ',')
 if ($GivenAssistants -and $AssistantsArg.Trim() -eq '') {
@@ -249,6 +267,12 @@ if ($Selected -contains 'opencode' -and $null -eq (Get-Command opencode -ErrorAc
     if (Test-Path -LiteralPath $NpmDir -PathType Container) { Prepend-ProcessPath $NpmDir }
   }
   $OpenCode = Get-Command opencode -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($null -ne $OpenCode -and $env:APPDATA) {
+    $NpmDir = Join-Path $env:APPDATA 'npm'
+    if ($OpenCode.Source -and $OpenCode.Source.StartsWith($NpmDir, [StringComparison]::OrdinalIgnoreCase)) {
+      Add-ToUserPath $NpmDir
+    }
+  }
   if ($null -ne $OpenCode) {
     Ok "installed OpenCode"
   } elseif ($NpmOk) {
@@ -282,6 +306,8 @@ if ($Selected -contains 'claude' -and $null -ne (Get-Command claude -ErrorAction
   } else {
     Warn "not logged in to Claude; run 'claude auth login'"
   }
+} elseif ($Selected -contains 'claude') {
+  Warn "claude not found; install it, then run 'claude auth login'"
 }
 if ($Selected -contains 'google' -and $null -ne (Get-Command agy -ErrorAction SilentlyContinue | Select-Object -First 1)) {
   $AgyAuthOk = $false
@@ -303,6 +329,8 @@ if ($Selected -contains 'google' -and $null -ne (Get-Command agy -ErrorAction Si
   } else {
     Warn "not logged in to Antigravity CLI; run 'agy login'"
   }
+} elseif ($Selected -contains 'google') {
+  Warn "agy not found; install it, then run 'agy login'"
 }
 if ($Selected -contains 'opencode' -and $null -ne (Get-Command opencode -ErrorAction SilentlyContinue | Select-Object -First 1)) {
   $OcAuthOk = $false
@@ -324,6 +352,8 @@ if ($Selected -contains 'opencode' -and $null -ne (Get-Command opencode -ErrorAc
   } else {
     Warn "not logged in to OpenCode Go; run 'opencode auth login'"
   }
+} elseif ($Selected -contains 'opencode') {
+  Warn "opencode not found; install it, then run 'opencode auth login'"
 }
 
 Step "worker agents for opencode"
@@ -350,6 +380,10 @@ Step "aaagent command"
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 $CmdFile = Join-Path $BinDir 'aaagent.cmd'
 $AaagentScript = Join-Path $Root 'bin\aaagent'
+$Existing = Get-Command aaagent -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($null -ne $Existing -and $Existing.Source -and $Existing.Source -ine $CmdFile) {
+  Warn "another 'aaagent' exists at $($Existing.Source); $BinDir\aaagent.cmd will be used only if $BinDir comes first in PATH"
+}
 # The launcher is exactly two lines with CRLF endings, the contract with the VSCode extension:
 # @echo off & chcp 65001 >nul
 # "<python.exe>" -X utf8 "<repo>\bin\aaagent" %*
@@ -399,15 +433,24 @@ if ($NoVscode) {
   } else {
     $BuildScript = Join-Path $Root 'vscode\build_vsix.py'
     $BuildOut = @()
+    $BuildStderrLines = @()
     $BuildOk = $false
     try {
-      $BuildOut = @(Invoke-Native { & $Python $BuildScript 2>$null })
-      if ($LASTEXITCODE -eq 0) { $BuildOk = $true }
+      $BuildRaw = @(Invoke-Native { & $Python $BuildScript 2>&1 })
+      $BuildCode = $LASTEXITCODE
+      if ($BuildCode -eq 0) { $BuildOk = $true }
+      # Merged stderr lines arrive as ErrorRecord objects; only strings are stdout.
+      $BuildOut = @($BuildRaw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] })
+      $BuildStderrLines = @($BuildRaw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$($_.Exception.Message)" } | Where-Object { "$_".Trim() -ne '' })
     } catch {
       $BuildOut = @()
+      $BuildStderrLines = @("$($_.Exception.Message)" | Where-Object { "$_".Trim() -ne '' })
     }
     if (-not $BuildOk -or $BuildOut.Count -eq 0) {
       Warn "could not build the VSCode extension; install it by hand: Extensions view, ... , Install from VSIX"
+      $BuildShow = @($BuildStderrLines | Where-Object { "$_".Trim() -ne '' })
+      if ($BuildShow.Count -gt 5) { $BuildShow = @($BuildShow[($BuildShow.Count - 5)..($BuildShow.Count - 1)]) }
+      foreach ($BuildLine in $BuildShow) { Info "$BuildLine" }
     } else {
       $Vsix = "$($BuildOut[$BuildOut.Count - 1])".Trim()
       if (-not (Test-Path -LiteralPath $Vsix -PathType Leaf)) {

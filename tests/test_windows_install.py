@@ -7,7 +7,10 @@ Windows PowerShell is available, both files are also parsed for syntax errors.
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,7 +83,7 @@ class WindowsScriptsStaticTest(unittest.TestCase):
                 if "2>$null" in line:
                     self.assertIn("Invoke-Native", line, f"{name}: {line}")
                 if "2>&1" in line:
-                    self.fail(f"{name} redirects stderr into output: {line}")
+                    self.assertIn("Invoke-Native", line, f"{name}: {line}")
 
     def test_install_ps1_claude_install_runs_in_a_child_and_prepends_path_first(self):
         text = script("install.ps1")
@@ -206,6 +209,58 @@ class WindowsScriptsStaticTest(unittest.TestCase):
         self.assertRegex(text, r"(?i)PATH")
         self.assertRegex(text, r"(?i)config")
         self.assertRegex(text, r"(?i)logins")
+
+
+def find_code_cmd(text: str) -> str:
+    start = text.index("function Find-CodeCmd")
+    end = text.index("\n}\n", start) + len("\n}\n")
+    return text[start:end]
+
+
+class VsixBuildRegressionTest(unittest.TestCase):
+    def test_build_uses_explicit_utf8_encoding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "test.vsix"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-X",
+                    "warn_default_encoding",
+                    "-W",
+                    "error::EncodingWarning",
+                    str(ROOT / "vscode" / "build_vsix.py"),
+                    str(out),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with zipfile.ZipFile(out) as z:
+                self.assertEqual(
+                    z.read("extension/package.json"),
+                    (ROOT / "vscode" / "package.json").read_bytes(),
+                )
+
+
+class FindCodeCmdRegistryTest(unittest.TestCase):
+    def test_find_code_cmd_identical_and_uses_registry(self):
+        bodies = {name: find_code_cmd(script(name)) for name in SCRIPTS}
+        self.assertEqual(bodies["install.ps1"], bodies["uninstall.ps1"])
+        for name, body in bodies.items():
+            self.assertIn("CurrentVersion\\Uninstall", body, name)
+            self.assertIn("InstallLocation", body, name)
+
+    def test_build_line_does_not_suppress_stderr(self):
+        for line in script("install.ps1").splitlines():
+            if "$Python $BuildScript" in line:
+                self.assertNotIn("2>$null", line)
+                self.assertIn("2>&1", line)
+                break
+        else:
+            self.fail("VSCode build line not found")
 
 
 class PowerShellParseTest(unittest.TestCase):

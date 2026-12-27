@@ -71,7 +71,7 @@ def files() -> list[Path]:
 
 
 def build(dest: Path) -> Path:
-    pkg = json.loads((HERE / "package.json").read_text())
+    pkg = json.loads((HERE / "package.json").read_text(encoding="utf-8"))
     dest.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", CONTENT_TYPES)
@@ -82,7 +82,7 @@ def build(dest: Path) -> Path:
 
 
 if __name__ == "__main__":
-    pkg = json.loads((HERE / "package.json").read_text())
+    pkg = json.loads((HERE / "package.json").read_text(encoding="utf-8"))
     default = HERE / "dist" / f"{pkg['publisher']}.{pkg['name']}-{pkg['version']}.vsix"
     out = build(Path(sys.argv[1]) if len(sys.argv) > 1 else default)
     print(out)
